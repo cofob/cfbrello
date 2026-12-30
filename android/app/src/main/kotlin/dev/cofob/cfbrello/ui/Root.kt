@@ -68,8 +68,9 @@ import dev.cofob.design.rememberCfToastState
 @Composable
 fun Root(app: App, answer: Uri?, onAnswered: () -> Unit) {
     val account by app.session.account.collectAsStateWithLifecycle()
-    val data by app.repository.data.collectAsStateWithLifecycle()
+    val shared by app.repository.data.collectAsStateWithLifecycle()
     val settings by app.settings.values.collectAsStateWithLifecycle()
+    val data = remember(shared, settings.appearance) { shared.withAppearance(settings.appearance) }
     val preferences = data.shown.preferences
     val context = LocalContext.current
     var error by remember { mutableStateOf<String?>(null) }

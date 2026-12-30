@@ -39,6 +39,9 @@ data class Data(
     val aliases: Map<Long, Long> = emptyMap(),
     val shown: AppState = AppState(),
 ) {
+    /** The same data with the appearance of only this device. */
+    fun withAppearance(own: Preferences?) = if (own == null) this else copy(shown = shown.copy(preferences = own))
+
     /** Computes [shown] again. */
     fun refreshed() = copy(shown = queue.filter { it.error == null }.fold(base) { state, it -> reduce(state, it.op) }.counted())
 }

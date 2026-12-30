@@ -1,6 +1,8 @@
 package dev.cofob.cfbrello.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -8,7 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -18,7 +20,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -92,7 +93,8 @@ fun AddText(label: String, placeholder: String, modifier: Modifier = Modifier, o
     var open by remember { mutableStateOf(false) }
     AnimatedContent(open, modifier, label = label) { isOpen ->
         if (!isOpen) {
-            CfButton({ open = true }, variant = CfButtonVariant.Ghost, size = CfSize.Sm, leading = { Glyph(R.drawable.ic_plus, 16.dp) }) { Text(label) }
+            // The parent can be wider than the button.
+            CfButton({ open = true }, Modifier.wrapContentWidth(Alignment.Start), CfButtonVariant.Ghost, CfSize.Sm, leading = { Glyph(R.drawable.ic_plus, 16.dp) }) { Text(label) }
             return@AnimatedContent
         }
         val state = rememberTextFieldState()

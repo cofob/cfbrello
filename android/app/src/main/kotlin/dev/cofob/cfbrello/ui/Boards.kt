@@ -4,12 +4,16 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -305,6 +311,11 @@ private fun BoardPage(id: Long) {
     }
     val lists = state.listsOf(board.id)
     val (columns, resolve) = rememberColumns(listOfNotNull(state.inbox) + lists)
+    val settings by model.app.settings.values.collectAsState()
+    val motion = CofobTheme.motion
+    // The Inbox is next to the board if there is space for both. An open card needs its place. This does not use the width
+    // of the board, which changes during the animation of the card.
+    val inbox = state.inbox.takeIf { LocalConfiguration.current.screenWidthDp >= if (model.nav.card == null) 880 else 1200 }
     val alpha = if (state.preferences.listSurface == ListSurface.Glass) 0.62f else 1f
     Box(Modifier.fillMaxSize()) {
         Backdrop(board, Modifier.fillMaxSize())
@@ -314,36 +325,38 @@ private fun BoardPage(id: Long) {
             Modifier.fillMaxSize(),
             { move -> model.perform(MoveList(resolve(move.id), move.before?.let(resolve))) },
         ) {
-            BoxWithConstraints {
-                // The Inbox is next to the board if there is space for both.
-                val withInbox = maxWidth >= 800.dp && state.inbox != null
-                Row {
-                    if (withInbox) {
+            Row {
+                AnimatedVisibility(
+                    inbox != null && settings.showInbox,
+                    enter = expandHorizontally(motion.spatialLarge(), Alignment.End) + fadeIn(motion.effects()),
+                    exit = shrinkHorizontally(motion.spatialLarge(), Alignment.End) + fadeOut(motion.effects()),
+                ) {
+                    Row {
                         Column(
                             INBOX.toString(),
                             Modifier.widthIn(max = 304.dp).padding(CofobTheme.metrics.space3),
                             emptyLabel = "Nothing here",
-                            header = { ListHeader(state.inbox!!) },
-                            footer = { NewCard(state.inbox!!) },
+                            header = { state.inbox?.let { ListHeader(it) } },
+                            footer = { state.inbox?.let { NewCard(it) } },
                         )
                         VerticalDivider(Modifier.fillMaxHeight(), color = CofobTheme.colors.border)
                     }
-                    Column(Modifier.weight(1f)) {
-                        BoardHeader(board)
-                        Columns(
-                            Modifier.weight(1f).fillMaxWidth(),
-                            this@CfBoardArea.columns.map { it.id }.filter { it != INBOX.toString() },
-                            state.preferences.listWidth.dp.dp,
-                            surfaceAlpha = alpha,
-                            header = { column -> lists.find { it.id == resolve(column.id) }?.let { ListHeader(it) } },
-                            footer = { column -> lists.find { it.id == resolve(column.id) }?.let { NewCard(it) } },
-                            end = {
-                                AddText("Add a list", "Name of the list", Modifier.quiet(board).widthIn(max = 280.dp)) {
-                                    model.perform(CreateList(temporaryId(), board.id, it))
-                                }
-                            },
-                        )
-                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    BoardHeader(board, canShowInbox = inbox != null)
+                    Columns(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        this@CfBoardArea.columns.map { it.id }.filter { it != INBOX.toString() },
+                        state.preferences.listWidth.dp.dp,
+                        surfaceAlpha = alpha,
+                        header = { column -> lists.find { it.id == resolve(column.id) }?.let { ListHeader(it) } },
+                        footer = { column -> lists.find { it.id == resolve(column.id) }?.let { NewCard(it) } },
+                        end = {
+                            AddText("Add a list", "Name of the list", Modifier.quiet(board).widthIn(max = 280.dp)) {
+                                model.perform(CreateList(temporaryId(), board.id, it))
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -351,8 +364,9 @@ private fun BoardPage(id: Long) {
 }
 
 @Composable
-private fun BoardHeader(board: Board) {
+private fun BoardHeader(board: Board, canShowInbox: Boolean) {
     val model = LocalModel.current
+    val settings by model.app.settings.values.collectAsState()
     val state = LocalState.current
     val metrics = CofobTheme.metrics
     var choosing by remember { mutableStateOf(false) }
@@ -379,6 +393,11 @@ private fun BoardHeader(board: Board) {
                 state.boards.map { CfMenuItem("${it.id}", it.name, type = CfMenuItemType.Radio, checked = it.id == board.id) },
                 { model.nav.board = it.id.toLong() },
             )
+        }
+        if (canShowInbox) {
+            val label = if (settings.showInbox) "Hide the Inbox" else "Show the Inbox"
+            val variant = if (settings.showInbox) CfButtonVariant.Secondary else CfButtonVariant.Ghost
+            CfIconButton({ model.app.settings.change { it.copy(showInbox = !it.showInbox) } }, label, variant = variant) { Glyph(R.drawable.ic_inbox) }
         }
         StarButton(board)
         HeaderButton(R.drawable.ic_palette, "Background") { painting = true }

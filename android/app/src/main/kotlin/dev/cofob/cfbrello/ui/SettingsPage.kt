@@ -125,8 +125,19 @@ private fun Appearance() {
     val model = LocalModel.current
     val preferences = LocalState.current.preferences
     val settings by model.app.settings.values.collectAsState()
-    fun set(name: String, value: JsonElement) = model.perform(SetPreferences(JsonObject(mapOf(name to value))))
+    fun set(name: String, value: JsonElement) {
+        val change = SetPreferences(JsonObject(mapOf(name to value)))
+        val own = settings.appearance
+        if (own == null) model.perform(change) else model.app.settings.change { it.copy(appearance = change.applyTo(own)) }
+    }
     Sections {
+        CfSwitch(
+            settings.appearance == null,
+            // This device starts with what it shows now.
+            { shared -> model.app.settings.change { it.copy(appearance = if (shared) null else preferences) } },
+            "Same appearance on all devices",
+            description = "When this is off, the changes on this tab stay on this device.",
+        )
         Segments("Theme", listOf(CfColorMode.System to "System", CfColorMode.Light to "Light", CfColorMode.Dark to "Dark"), settings.colorMode) { mode ->
             model.app.settings.change { it.copy(colorMode = mode) }
         }

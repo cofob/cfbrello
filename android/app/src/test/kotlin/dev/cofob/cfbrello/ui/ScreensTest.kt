@@ -3,6 +3,7 @@ package dev.cofob.cfbrello.ui
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -16,21 +17,27 @@ import com.github.takahirom.roborazzi.captureScreenRoboImage
 import dev.cofob.cfbrello.App
 import dev.cofob.cfbrello.Dates
 import dev.cofob.cfbrello.Due
+import dev.cofob.cfbrello.Settings
 import dev.cofob.cfbrello.data.BoardPatch
+import dev.cofob.cfbrello.data.Card
+import dev.cofob.cfbrello.data.CardList
 import dev.cofob.cfbrello.data.CardPatch
 import dev.cofob.cfbrello.data.CheckItem
 import dev.cofob.cfbrello.data.ChecklistEdit
+import dev.cofob.cfbrello.data.Corners
 import dev.cofob.cfbrello.data.CreateBoard
 import dev.cofob.cfbrello.data.CreateCard
 import dev.cofob.cfbrello.data.CreateChecklist
 import dev.cofob.cfbrello.data.CreateComment
 import dev.cofob.cfbrello.data.CreateLabel
 import dev.cofob.cfbrello.data.CreateList
+import dev.cofob.cfbrello.data.Density
 import dev.cofob.cfbrello.data.EditChecklist
 import dev.cofob.cfbrello.data.INBOX
 import dev.cofob.cfbrello.data.ListPatch
 import dev.cofob.cfbrello.data.Look
 import dev.cofob.cfbrello.data.Op
+import dev.cofob.cfbrello.data.SetPreferences
 import dev.cofob.cfbrello.data.Tone
 import dev.cofob.cfbrello.data.UpdateBoard
 import dev.cofob.cfbrello.data.UpdateCard
@@ -40,6 +47,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -82,8 +90,6 @@ class ScreensTest {
             CreateCard(-34, doing, "Find a place near the lake", due = Due(today.plusDays(4), null).toString()),
             CreateCard(-35, doing, "New shoes"),
             UpdateCard(-35, CardPatch(done = true)),
-            CreateCard(-36, INBOX, "Read about the weather"),
-            CreateCard(-37, INBOX, "Renew the passport", due = Due(today.plusDays(9), null).toString()),
             CreateChecklist(-41, -31, "Compare"),
             EditChecklist(-31, -41, ChecklistEdit.Add(-51, "Weight")),
             EditChecklist(-31, -41, ChecklistEdit.Add(-52, "Price")),
@@ -94,7 +100,17 @@ class ScreensTest {
 
     private fun show(mode: CfColorMode = CfColorMode.Light) {
         rule.setContent {
-            val data by app.repository.data.collectAsState()
+            val shared by app.repository.data.collectAsState()
+            val settings by app.settings.values.collectAsState()
+            val own = shared.withAppearance(settings.appearance)
+            // Only the server makes the Inbox.
+            val cards = listOf(Card(-36, INBOX, "Read about the weather"), Card(-37, INBOX, "Renew the passport", Due(today.plusDays(9), null).toString()))
+            val data = own.copy(
+                shown = own.shown.copy(
+                    lists = listOf(CardList(INBOX, name = "Inbox", cardIds = cards.map { it.id })) + own.shown.lists,
+                    cards = own.shown.cards + cards.associateBy { it.id },
+                ),
+            )
             AppTheme(data.shown.preferences, mode) {
                 CompositionLocalProvider(LocalData provides data, LocalState provides data.shown, LocalDates provides Dates(data.shown.preferences, true)) {
                     Workspace(app)
@@ -149,12 +165,78 @@ class ScreensTest {
     }
 
     @Test
+    @Config(qualifiers = "w932dp-h704dp-420dpi")
+    fun theInboxCanHide() {
+        show()
+        rule.onNodeWithText("Summer trip").performClick()
+        rule.onNodeWithText("Renew the passport").assertExists()
+        picture("inner-with-inbox")
+        rule.onNodeWithContentDescription("Hide the Inbox").performClick()
+        rule.onNodeWithText("Renew the passport").assertDoesNotExist()
+        picture("inner-without-inbox")
+        rule.onNodeWithContentDescription("Show the Inbox").performClick()
+        rule.onNodeWithText("Renew the passport").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w932dp-h704dp-420dpi")
+    fun theInboxMovesWhileACardOpensAndCloses() {
+        show()
+        rule.onNodeWithText("Summer trip").performClick()
+        rule.waitForIdle()
+        fun edge() = rule.onNodeWithText("To do").getUnclippedBoundsInRoot().left.value
+        val open = edge()
+        fun steps(action: () -> Unit): List<Float> {
+            rule.mainClock.autoAdvance = false
+            action()
+            val places = List(12) {
+                rule.mainClock.advanceTimeBy(48)
+                edge()
+            }
+            rule.mainClock.autoAdvance = true
+            rule.waitForIdle()
+            return places
+        }
+        val closing = steps { rule.onNodeWithText("Ask Mira about the train").performClick() }
+        val closed = edge()
+        assertTrue("$open $closed", closed < open - 200)
+        assertTrue("$closing", closing.count { it > closed + 5 && it < open - 5 } >= 3)
+        val opening = steps { rule.onNodeWithContentDescription("Close").performClick() }
+        assertEquals(open, edge(), 1f)
+        assertTrue("$opening", opening.count { it > closed + 5 && it < open - 5 } >= 3)
+    }
+
+    @Test
     fun dark() {
         show(CfColorMode.Dark)
         rule.onNodeWithText("Summer trip").performClick()
         picture("dark-board")
         rule.onNodeWithText("Buy a tent for two people").performClick()
         picture("dark-card")
+    }
+
+    @Test
+    fun theDeviceCanHaveItsOwnAppearance() {
+        fun shared() = app.repository.data.value.shown.preferences
+        show()
+        rule.onAllNodesWithText("Settings").onFirst().performClick()
+        rule.onNodeWithText("Dense").performClick()
+        rule.waitForIdle()
+        assertEquals(Density.Dense, shared().density)
+        rule.onNodeWithText("Same appearance on all devices").performClick()
+        rule.onNodeWithText("Comfortable").performClick()
+        rule.onNodeWithText("Round").performClick()
+        rule.waitForIdle()
+        // The server gets nothing of it, and the device keeps it after a new start.
+        assertEquals(Density.Dense to Corners.Normal, shared().density to shared().corners)
+        assertEquals(1, app.repository.data.value.queue.count { it.op is SetPreferences })
+        val own = Settings(app).values.value.appearance!!
+        assertEquals(Density.Comfortable to Corners.Round, own.density to own.corners)
+        picture("outer-own-appearance")
+        rule.onNodeWithText("Same appearance on all devices").performClick()
+        rule.waitForIdle()
+        assertEquals(null, Settings(app).values.value.appearance)
+        assertEquals(Density.Dense, shared().density)
     }
 
     @Test
