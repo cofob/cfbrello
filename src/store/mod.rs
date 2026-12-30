@@ -3,6 +3,7 @@
 //! Reads run at once. Writes wait until `App::mutate` sends them as one transaction, so a function never sees
 //! its own writes, and it takes new IDs from `next_id`.
 
+mod activity;
 mod appearance;
 mod attachments;
 mod boards;
@@ -23,7 +24,7 @@ pub use model::*;
 
 use crate::{
     db::{Db, Statement, sql},
-    error::{Result, bad},
+    error::{Error, Result, bad},
 };
 
 /// The only list without a board.
@@ -124,28 +125,35 @@ impl Store {
         ));
     }
 
-    /// Puts a row before another one, or at the end, and numbers all rows of the scope again.
+    /// Puts rows before another one, or at the end, in the given order.
     async fn reorder(
         &self,
         table: &str,
         scope: &str,
         scope_id: Option<i64>,
-        id: i64,
+        moved: &[i64],
         before: Option<i64>,
     ) -> Result<()> {
-        let rows: Vec<Id> = self
-            .db
-            .all(sql!(
-                format!(
-                    "SELECT id FROM {table} WHERE {scope} IS ? AND archived_at IS NULL AND id <> ? ORDER BY position, id"
-                ),
-                scope_id,
-                id
-            ))
-            .await?;
-        let mut ids: Vec<i64> = rows.into_iter().map(|row| row.id).collect();
-        let index = before.and_then(|before| ids.iter().position(|&id| id == before)).unwrap_or(ids.len());
-        ids.insert(index, id);
+        let others: Vec<Id> = match before {
+            Some(_) => {
+                let query = format!(
+                    "SELECT id FROM {table} WHERE {scope} IS ? AND archived_at IS NULL
+                     AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY position, id"
+                );
+                self.db.all(sql!(query, scope_id, json!(moved).to_string())).await?
+            }
+            None => Vec::new(),
+        };
+        let mut ids: Vec<i64> = others.into_iter().map(|row| row.id).collect();
+        let Some(index) = ids.iter().position(|&id| Some(id) == before) else {
+            // This needs no read, so several moves in one transaction stay in their order.
+            for id in moved {
+                let end = end_of(table, &format!("{scope} IS ?"));
+                self.write(sql!(format!("UPDATE {table} SET position = {end} WHERE id = ?"), scope_id, id));
+            }
+            return Ok(());
+        };
+        ids.splice(index..index, moved.iter().copied());
         self.write(sql!(
             format!("UPDATE {table} SET position = o.key FROM json_each(?) AS o WHERE {table}.id = o.value"),
             json!(ids).to_string()

@@ -119,7 +119,7 @@ pub struct LocatedCard {
 pub struct SearchHit {
     #[serde(flatten)]
     pub card: LocatedCard,
-    /// Text around the match.
+    /// Text around the match. Empty without a query.
     pub snippet: String,
 }
 
@@ -189,6 +189,45 @@ pub struct Activity {
     #[serde(deserialize_with = "json_text")]
     pub data: Value,
     pub created_at: String,
+}
+
+/// A change of a card or a board.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Event {
+    /// `ui` for the owner, `mcp:<client>` for an MCP client.
+    pub actor: String,
+    pub kind: String,
+    #[serde(deserialize_with = "json_text")]
+    pub data: Value,
+    /// UTC.
+    pub created_at: String,
+    /// Null for a change of the board or of its lists.
+    pub card_id: Option<i64>,
+    pub card: Option<String>,
+    /// Null for the Inbox.
+    pub board_id: Option<i64>,
+    pub board: Option<String>,
+}
+
+/// Only cards that match all given fields.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct CardFilter {
+    /// Words from the title, the description, or the comments. Each word can be the start of a longer word.
+    pub query: Option<String>,
+    pub board_id: Option<i64>,
+    /// The Inbox is list 1.
+    pub list_id: Option<i64>,
+    pub label_id: Option<i64>,
+    pub done: Option<bool>,
+    /// First due day, `YYYY-MM-DD`.
+    pub due_from: Option<String>,
+    /// Last due day, `YYYY-MM-DD`.
+    pub due_to: Option<String>,
+    /// Finds only archived cards, not the others.
+    #[serde(default)]
+    pub archived: bool,
+    /// 50 if you leave it out, and 200 at most.
+    pub limit: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

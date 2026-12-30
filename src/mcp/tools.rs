@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures_util::{FutureExt, future::BoxFuture, stream};
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::resources;
 use crate::{
     app::App,
-    error::{Result, bad},
+    error::{Error, Result, bad},
     fetch, files,
     store::*,
 };
@@ -121,9 +121,12 @@ object!(Nothing {});
 object!(BoardId { board_id: i64 });
 object!(CardId { card_id: i64 });
 object!(AttachmentId { attachment_id: i64 });
-object!(Search {
-    /// Words from the title, the description, or the comments. Each word can be the start of a longer word.
-    query: String,
+object!(ChangesFilter {
+    /// Only changes from this time on, with a time zone, for example `2027-01-31T09:00:00Z`.
+    since: Option<String>,
+    board_id: Option<i64>,
+    /// 100 if you leave it out, and 500 at most.
+    limit: Option<i64>,
 });
 object!(DueRange {
     /// First day, `YYYY-MM-DD`. Leave it out to include all overdue cards.
@@ -144,6 +147,16 @@ object!(BoardChange {
     board_id: i64,
     #[serde(flatten)]
     patch: BoardPatch,
+    /// Moves the board before this one. 0 moves it to the end. Boards with a star always come first.
+    before_board_id: Option<i64>,
+});
+object!(BoardCopy {
+    board_id: i64,
+    /// Name of the new board.
+    name: String,
+    /// Also copies the cards, without their comments and attachments.
+    #[serde(default)]
+    with_cards: bool,
 });
 object!(NewList {
     board_id: i64,
@@ -169,6 +182,29 @@ object!(CardMove {
     /// Puts the card before this card. Leave it out to put the card at the end of the list.
     before_card_id: Option<i64>,
 });
+object!(NewCards {
+    /// Up to 50 cards.
+    cards: Vec<NewCard>,
+});
+object!(CardChanges {
+    /// Up to 50 changes, each with the ID of its card.
+    cards: Vec<CardChange>,
+});
+object!(CardsMove {
+    /// Up to 50 cards, in the order that they get.
+    card_ids: Vec<i64>,
+    /// The new list. It can be on another board. The Inbox is list 1.
+    list_id: i64,
+    /// Puts the cards before this card. Leave it out to put them at the end of the list.
+    before_card_id: Option<i64>,
+});
+object!(CardCopy {
+    card_id: i64,
+    /// List of the copy. Leave it out for the same list.
+    list_id: Option<i64>,
+    /// Title of the copy. Leave it out for the same title.
+    title: Option<String>,
+});
 object!(ChecklistChange {
     card_id: i64,
     /// Leave it out to add a new checklist.
@@ -186,6 +222,11 @@ object!(LabelChange {
 });
 object!(NewComment {
     card_id: i64,
+    /// Markdown.
+    body: String,
+});
+object!(CommentChange {
+    comment_id: i64,
     /// Markdown.
     body: String,
 });
@@ -214,6 +255,19 @@ struct Boards {
 #[derive(Serialize, JsonSchema)]
 struct Cards {
     cards: Vec<LocatedCard>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Archive {
+    boards: Vec<Board>,
+    lists: Vec<List>,
+    /// The newest 500 cards.
+    cards: Vec<LocatedCard>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Changes {
+    changes: Vec<Event>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -281,9 +335,26 @@ tools! {
         call.app.store().card(input.card_id).await
     }
 
-    /// Finds cards by words in their titles, descriptions, and comments. Archived cards are not included.
-    read search_cards("Search cards") = |call, input: Search| -> Hits {
-        Ok(Hits { cards: call.app.store().search(&input.query).await? })
+    /// Finds cards by their words, board, list, label, due date, or state. All fields are optional.
+    read search_cards("Search cards") = |call, filter: CardFilter| -> Hits {
+        let query = filter.query.filter(|query| !query.trim().is_empty());
+        Ok(Hits { cards: call.app.store().find_cards(&CardFilter { query, ..filter }).await? })
+    }
+
+    /// Lists what is in the archive. The update tools restore things with archived = false.
+    read list_archive("List archive") = |call, _input: Nothing| -> Archive {
+        let store = call.app.store();
+        Ok(Archive {
+            boards: store.boards(true).await?,
+            lists: store.archived_lists().await?,
+            cards: store.archived_cards().await?,
+        })
+    }
+
+    /// Lists what the owner and MCP clients changed on the boards and cards, the newest first.
+    read list_changes("List changes") = |call, input: ChangesFilter| -> Changes {
+        let changes = call.app.store().events(input.since.as_deref(), input.board_id, input.limit).await?;
+        Ok(Changes { changes })
     }
 
     /// Lists cards by due date, the earliest first.
@@ -310,10 +381,25 @@ tools! {
         call.app.store().board(id).await
     }
 
-    /// Renames, stars, archives, or restores a board, or changes its color and background.
+    /// Copies a board with its lists and their automations, for example to use it as a template.
+    write copy_board("Copy board") = |call, copy: BoardCopy| -> Board {
+        let run = async |store: Store| store.copy_board(copy.board_id, &copy.name, copy.with_cards).await;
+        let id = call.app.mutate(&call.actor, run).await?;
+        call.app.store().board(id).await
+    }
+
+    /// Renames, stars, moves, archives, or restores a board, or changes its color and background.
     write update_board("Update board", idempotent) = |call, change: BoardChange| -> Board {
         let id = change.board_id;
-        call.app.mutate(&call.actor, async |store| store.update_board(id, &change.patch).await).await?;
+        call.app
+            .mutate(&call.actor, async |store| {
+                store.update_board(id, &change.patch).await?;
+                match change.before_board_id {
+                    Some(before) => store.move_board(id, Some(before)).await,
+                    None => Ok(()),
+                }
+            })
+            .await?;
         call.app.store().board(id).await
     }
 
@@ -324,7 +410,8 @@ tools! {
         call.app.store().list(id).await
     }
 
-    /// Renames, recolors, moves, archives, or restores a list.
+    /// Renames, recolors, moves, archives, or restores a list, or sets its automations: what happens to cards that come
+    /// into it, and if it takes the done cards of the board.
     write update_list("Update list", idempotent) = |call, change: ListChange| -> List {
         let id = change.list_id;
         call.app
@@ -359,6 +446,59 @@ tools! {
         call.app.store().located_card(id).await
     }
 
+    /// Creates several cards. If one of them is wrong, none is created.
+    write create_cards("Create cards") = |call, new: NewCards| -> Cards {
+        check_count(new.cards.len())?;
+        let ids = call
+            .app
+            .mutate(&call.actor, async |store| {
+                let mut ids = Vec::new();
+                for (index, card) in new.cards.iter().enumerate() {
+                    let id = store.create_card(card).await;
+                    ids.push(id.map_err(|error| about(format!("Card {} of the request", index + 1), error))?);
+                }
+                Ok(ids)
+            })
+            .await?;
+        Ok(Cards { cards: call.app.store().located_cards(&ids).await? })
+    }
+
+    /// Changes several cards as update_card does. If one change is wrong, no card changes.
+    write update_cards("Update cards", destructive, idempotent) = |call, changes: CardChanges| -> Cards {
+        check_count(changes.cards.len())?;
+        let ids: Vec<i64> = changes.cards.iter().map(|change| change.card_id).collect();
+        if ids.iter().collect::<HashSet<_>>().len() < ids.len() {
+            return bad("Give only one change for each card");
+        }
+        call.app
+            .mutate(&call.actor, async |store| {
+                for CardChange { card_id, patch } in &changes.cards {
+                    let result = store.update_card(*card_id, patch).await;
+                    result.map_err(|error| about(format!("Card {card_id}"), error))?;
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(Cards { cards: call.app.store().located_cards(&ids).await? })
+    }
+
+    /// Moves several cards to one place. They stay in the given order.
+    write move_cards("Move cards", idempotent) = |call, to: CardsMove| -> Cards {
+        check_count(to.card_ids.len())?;
+        let mut known = HashSet::new();
+        let ids: Vec<i64> = to.card_ids.into_iter().filter(|&id| known.insert(id)).collect();
+        let run = async |store: Store| store.move_cards(&ids, to.list_id, to.before_card_id).await;
+        call.app.mutate(&call.actor, run).await?;
+        Ok(Cards { cards: call.app.store().located_cards(&ids).await? })
+    }
+
+    /// Copies a card with its description, due date, labels, and checklists, but not its comments and attachments.
+    write copy_card("Copy card") = |call, copy: CardCopy| -> LocatedCard {
+        let run = async |store: Store| store.copy_card(copy.card_id, copy.list_id, copy.title.as_deref()).await;
+        let id = call.app.mutate(&call.actor, run).await?;
+        call.app.store().located_card(id).await
+    }
+
     /// Adds a checklist to a card, or replaces the items of an existing one.
     write set_checklist("Set checklist", destructive) = |call, new: ChecklistChange| -> Checklist {
         let card = new.card_id;
@@ -385,6 +525,16 @@ tools! {
         call.app.store().comment(id).await
     }
 
+    /// Changes a comment that this client wrote.
+    write update_comment("Update comment", destructive, idempotent) = |call, change: CommentChange| -> Comment {
+        let id = change.comment_id;
+        if call.app.store().comment(id).await?.actor != call.actor {
+            return bad("You can change only your own comments");
+        }
+        call.app.mutate(&call.actor, async |store| store.update_comment(id, &change.body).await).await?;
+        call.app.store().comment(id).await
+    }
+
     /// Adds a small file, or a file from a public address, to a card. For a file on a computer, use create_upload_url.
     write add_attachment("Add attachment", open_world) = |call, new: NewFile| -> Attachment {
         attach(&call, new).await
@@ -394,6 +544,22 @@ tools! {
     write create_upload_url("Create upload URL") = |call, new: NewUpload| -> Upload {
         let url = files::upload_link(&call.app, &call.actor, new.card_id, Some(new.name)).await?;
         Ok(Upload { command: format!("curl -fsS -T FILE '{url}'"), url })
+    }
+}
+
+/// Each card needs some reads, and Cloudflare limits their number.
+fn check_count(count: usize) -> Result<()> {
+    if (1..=50).contains(&count) { Ok(()) } else { bad("Give 1 to 50 cards") }
+}
+
+/// Tells the model which part of a request is wrong.
+fn about(part: String, error: Error) -> Error {
+    match error {
+        Error::NotFound => {
+            Error::BadRequest(format!("{part}: it, its list, or something in the change does not exist"))
+        }
+        Error::BadRequest(message) => Error::BadRequest(format!("{part}: {message}")),
+        error => error,
     }
 }
 

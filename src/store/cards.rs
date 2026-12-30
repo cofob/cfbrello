@@ -100,16 +100,99 @@ impl Store {
     }
 
     pub async fn search(&self, text: &str) -> Result<Vec<SearchHit>> {
-        let words = fts_query(text);
-        if words.is_empty() {
+        self.find_cards(&CardFilter { query: Some(text.to_owned()), ..Default::default() }).await
+    }
+
+    /// Cards that match all parts of the filter.
+    pub async fn find_cards(&self, filter: &CardFilter) -> Result<Vec<SearchHit>> {
+        let words = filter.query.as_deref().map(fts_query);
+        if words.as_ref().is_some_and(String::is_empty) {
             return Ok(Vec::new());
         }
+        let state = if filter.archived { "c.archived_at IS NOT NULL" } else { VISIBLE };
+        let (snippet, join, text, order) = match words {
+            Some(_) => (
+                "snippet(card_fts, -1, '', '', '…', 16)",
+                "JOIN card_fts ON card_fts.rowid = c.id",
+                "AND card_fts MATCH ?8",
+                "bm25(card_fts, 10, 2, 1)",
+            ),
+            None => ("''", "", "", "c.updated_at DESC, c.id DESC"),
+        };
         let query = format!(
-            "SELECT {COLUMNS}, snippet(card_fts, -1, '', '', '…', 16) AS snippet
-             {TABLES} JOIN card_fts ON card_fts.rowid = c.id
-             WHERE card_fts MATCH ? AND {VISIBLE} ORDER BY bm25(card_fts, 10, 2, 1) LIMIT 50"
+            "SELECT {COLUMNS}, {snippet} AS snippet {TABLES} {join} WHERE {state}
+             AND (?1 IS NULL OR list.board_id = ?1) AND (?2 IS NULL OR c.list_id = ?2)
+             AND (?3 IS NULL OR EXISTS (SELECT 1 FROM card_label WHERE card_id = c.id AND label_id = ?3))
+             AND (?4 IS NULL OR (c.done_at IS NOT NULL) = ?4)
+             AND (?5 IS NULL OR date(c.due) >= date(?5)) AND (?6 IS NULL OR date(c.due) <= date(?6))
+             {text} ORDER BY {order} LIMIT ?7"
         );
-        self.db.all(sql!(query, words)).await
+        let mut statement = sql!(
+            query,
+            filter.board_id,
+            filter.list_id,
+            filter.label_id,
+            filter.done,
+            filter.due_from,
+            filter.due_to,
+            filter.limit.unwrap_or(50).clamp(1, 200)
+        );
+        statement.params.extend(words.map(Into::into));
+        self.db.all(statement).await
+    }
+
+    /// Cards in the order of the IDs.
+    pub async fn located_cards(&self, ids: &[i64]) -> Result<Vec<LocatedCard>> {
+        let query = format!("SELECT {COLUMNS} {TABLES} JOIN json_each(?) AS o ON o.value = c.id ORDER BY o.key");
+        self.db.all(sql!(query, json!(ids).to_string())).await
+    }
+
+    /// Copies a card to a list, with its description, due date, labels, and checklists. The copy is open.
+    pub async fn copy_card(&self, id: i64, list: Option<i64>, title: Option<&str>) -> Result<i64> {
+        let old = self.located_card(id).await?;
+        let list = self.list(list.unwrap_or(old.card.list_id)).await?;
+        let copy = self.copy_rows(id, list.id, title.map(name).transpose()?).await?;
+        self.log_card(copy, list.board_id, "created", json!({ "list": list.name, "copy_of": old.card.title }));
+        self.apply_rules(copy, false, &list);
+        Ok(copy)
+    }
+
+    pub(super) async fn copy_rows(&self, card: i64, list: i64, title: Option<&str>) -> Result<i64> {
+        let copy = self.next_id("card").await?;
+        self.write(sql!(
+            format!(
+                "INSERT INTO card (id, list_id, title, description, due, position)
+                 SELECT ?1, ?2, coalesce(?3, title), description, due, {} FROM card WHERE id = ?4",
+                end_of("card", "list_id = ?2")
+            ),
+            copy,
+            list,
+            title,
+            card
+        ));
+        self.write(sql!(
+            "INSERT INTO card_label (card_id, label_id) SELECT ?, label_id FROM card_label WHERE card_id = ?",
+            copy,
+            card
+        ));
+        self.write(sql!(
+            "INSERT INTO checklist (card_id, name) SELECT ?, name FROM checklist WHERE card_id = ? ORDER BY id",
+            copy,
+            card
+        ));
+        // The checklists of both cards have the same order.
+        self.write(sql!(
+            "INSERT INTO checklist_item (checklist_id, text, position)
+             SELECT new.id, i.text, i.position FROM checklist_item i
+             JOIN (SELECT id, row_number() OVER (ORDER BY id) AS place FROM checklist WHERE card_id = ?) old
+               ON old.id = i.checklist_id
+             JOIN (SELECT id, row_number() OVER (ORDER BY id) AS place FROM checklist WHERE card_id = ?) new
+               ON new.place = old.place
+             ORDER BY i.id",
+            card,
+            copy
+        ));
+        Ok(copy)
     }
 
     pub async fn card(&self, id: i64) -> Result<CardDetails> {
@@ -146,7 +229,7 @@ impl Store {
         ));
         if new.top {
             let first = self.cards_of(list.id).await?.first().map(|card| card.id);
-            self.reorder("card", "list_id", Some(list.id), id, first).await?;
+            self.reorder("card", "list_id", Some(list.id), &[id], first).await?;
         }
         if let Some(description) = &new.fields.description {
             self.write(sql!("UPDATE card SET description = ? WHERE id = ?", description, id));
@@ -209,7 +292,7 @@ impl Store {
                 && list.id != old.list_id
             {
                 self.write(sql!("UPDATE card SET list_id = ? WHERE id = ?", list.id, id));
-                self.reorder("card", "list_id", Some(list.id), id, None).await?;
+                self.reorder("card", "list_id", Some(list.id), &[id], None).await?;
                 self.log_card(id, board, "moved", json!({ "from": from, "to": list.name, "rule": list.name }));
                 self.apply_rules(id, true, &list);
             }
@@ -223,7 +306,7 @@ impl Store {
         if let Some(archived) = patch.archived.filter(|&archived| archived != old.archived) {
             self.set_archived("card", id, archived);
             if !archived {
-                self.reorder("card", "list_id", Some(old.list_id), id, None).await?;
+                self.reorder("card", "list_id", Some(old.list_id), &[id], None).await?;
             }
             self.log_card(id, board, if archived { "archived" } else { "restored" }, json!({}));
         }
@@ -232,16 +315,29 @@ impl Store {
 
     /// Moves a card before another card, or to the end of the list.
     pub async fn move_card(&self, id: i64, list_id: i64, before: Option<i64>) -> Result<()> {
-        let old = self.located_card(id).await?;
+        self.move_cards(&[id], list_id, before).await
+    }
+
+    /// Moves cards before another card, or to the end of the list. They stay in the given order.
+    pub async fn move_cards(&self, ids: &[i64], list_id: i64, before: Option<i64>) -> Result<()> {
         let list = self.list(list_id).await?;
-        self.touch_board(old.board_id);
-        self.write(sql!("UPDATE card SET list_id = ? WHERE id = ?", list_id, id));
-        self.reorder("card", "list_id", Some(list_id), id, before).await?;
-        if old.card.list_id == list_id {
-            self.touch_card(id, list.board_id);
-        } else {
-            self.log_card(id, list.board_id, "moved", json!({ "from": old.list, "to": list.name }));
-            self.apply_rules(id, old.card.done, &list);
+        let cards = self.located_cards(ids).await?;
+        if let Some(id) = ids.iter().find(|&&id| !cards.iter().any(|card| card.card.id == id)) {
+            return if ids.len() == 1 { Err(Error::NotFound) } else { bad(format!("There is no card {id}")) };
+        }
+        for id in ids {
+            self.write(sql!("UPDATE card SET list_id = ? WHERE id = ?", list_id, id));
+        }
+        self.reorder("card", "list_id", Some(list_id), ids, before).await?;
+        for old in cards {
+            let id = old.card.id;
+            self.touch_board(old.board_id);
+            if old.card.list_id == list_id {
+                self.touch_card(id, list.board_id);
+            } else {
+                self.log_card(id, list.board_id, "moved", json!({ "from": old.list, "to": list.name }));
+                self.apply_rules(id, old.card.done, &list);
+            }
         }
         Ok(())
     }

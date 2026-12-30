@@ -53,6 +53,35 @@ impl Store {
         Ok(id)
     }
 
+    /// Copies a board with its lists and their rules. The copies of the cards are open.
+    pub async fn copy_board(&self, id: i64, name: &str, with_cards: bool) -> Result<i64> {
+        const MAX_CARDS: usize = 200;
+        let old = self.board_with_lists(id).await?;
+        if with_cards && old.lists.iter().map(|list| list.cards.len()).sum::<usize>() > MAX_CARDS {
+            return bad("The board has more than 200 cards. Copy it without them.");
+        }
+        let new = self.create_board(name, old.board.color, &[]).await?;
+        self.write(sql!(
+            "UPDATE board SET (style, image_id, dim) = (SELECT style, image_id, dim FROM board WHERE id = ?) WHERE id = ?",
+            id,
+            new
+        ));
+        for ListWithCards { list, cards } in old.lists {
+            let copy = self.next_id("list").await?;
+            self.write(sql!(
+                "INSERT INTO list (id, board_id, name, color, position, mark_cards, add_label_id, collects_done)
+                 SELECT ?, ?, name, color, position, mark_cards, add_label_id, collects_done FROM list WHERE id = ?",
+                copy,
+                new,
+                list.id
+            ));
+            for card in cards.iter().filter(|_| with_cards) {
+                self.copy_rows(card.id, copy, None).await?;
+            }
+        }
+        Ok(new)
+    }
+
     pub async fn update_board(&self, id: i64, patch: &BoardPatch) -> Result<()> {
         let old = self.board(id).await?;
         self.touch_board(Some(id));
@@ -86,7 +115,7 @@ impl Store {
     pub async fn move_board(&self, id: i64, before: Option<i64>) -> Result<()> {
         self.board(id).await?;
         self.touch_board(Some(id));
-        self.reorder("board", "1", Some(1), id, before).await
+        self.reorder("board", "1", Some(1), &[id], before).await
     }
 
     /// Deletes a board from the archive with all its lists and cards.
@@ -161,7 +190,7 @@ impl Store {
         if let Some(archived) = patch.archived.filter(|&archived| archived != old.archived) {
             self.set_archived("list", id, archived);
             if !archived {
-                self.reorder("list", "board_id", old.board_id, id, None).await?;
+                self.reorder("list", "board_id", old.board_id, &[id], None).await?;
             }
             let kind = if archived { "list_archived" } else { "list_restored" };
             self.log_board(old.board_id, kind, json!({ "list": old.name }));
@@ -172,7 +201,7 @@ impl Store {
     pub async fn move_list(&self, id: i64, before: Option<i64>) -> Result<()> {
         let list = self.own_list(id).await?;
         self.touch_board(list.board_id);
-        self.reorder("list", "board_id", list.board_id, id, before).await
+        self.reorder("list", "board_id", list.board_id, &[id], before).await
     }
 
     /// Deletes a list from the archive with all its cards.

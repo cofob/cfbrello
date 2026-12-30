@@ -72,12 +72,109 @@ async fn tools_work_with_old_and_new_protocols() {
 }
 
 #[tokio::test]
+async fn many_cards_change_at_once() {
+    let service = Service::start().await;
+    let client = connect(&service, true, ProtocolVersion::V_2026_07_28).await;
+    let titles = |cards: &Value| -> Vec<String> {
+        cards.as_array().unwrap().iter().map(|card| card["title"].as_str().unwrap().to_owned()).collect()
+    };
+    let board = ok(&client, "create_board", json!({ "name": "Work", "lists": ["To do", "Done"] })).await["id"].clone();
+    let lists = async |board: &Value| ok(&client, "get_board", json!({ "board_id": board })).await["lists"].clone();
+    let first = lists(&board).await;
+    let [todo, done] = [0, 1].map(|index| first[index]["id"].clone());
+    ok(&client, "update_list", json!({ "list_id": done, "collects_done": true, "mark_cards": "done" })).await;
+
+    let new: Vec<_> = ["a", "b", "c", "d"].map(|title| json!({ "list_id": todo, "title": title })).into();
+    let cards = ok(&client, "create_cards", json!({ "cards": new })).await["cards"].clone();
+    assert_eq!(titles(&cards), ["a", "b", "c", "d"]);
+    let id = |index: usize| cards[index]["id"].clone();
+    ok(&client, "move_cards", json!({ "card_ids": [id(3), id(2)], "list_id": todo, "before_card_id": id(0) })).await;
+    assert_eq!(titles(&lists(&board).await[0]["cards"]), ["d", "c", "a", "b"]);
+
+    // One wrong change stops all of them, and the answer names it.
+    let wrong = json!([{ "card_id": id(0), "title": "x" }, { "card_id": id(1), "due": "soon" }]);
+    let result = call(&client, "update_cards", json!({ "cards": wrong })).await;
+    assert!(result.content[0].as_text().unwrap().text.starts_with(&format!("Card {}:", id(1))));
+    assert_eq!(titles(&lists(&board).await[0]["cards"]), ["d", "c", "a", "b"]);
+
+    // Both cards go to the list for done cards, in their order.
+    let changes = json!([{ "card_id": id(1), "done": true }, { "card_id": id(0), "done": true, "due": "2027-02-01" }]);
+    ok(&client, "update_cards", json!({ "cards": changes })).await;
+    let now = lists(&board).await;
+    assert_eq!(
+        (titles(&now[0]["cards"]), titles(&now[1]["cards"])),
+        (vec!["d".into(), "c".into()], vec!["b".into(), "a".into()])
+    );
+
+    let find = async |filter: Value| titles(&ok(&client, "search_cards", filter).await["cards"]);
+    assert_eq!(find(json!({ "board_id": board, "due_from": "2027-01-01", "done": true })).await, ["a"]);
+    assert_eq!(find(json!({ "query": "d", "list_id": todo })).await, ["d"]);
+    assert_eq!(find(json!({ "query": "d", "done": true })).await, [""; 0]);
+    ok(&client, "update_card", json!({ "card_id": id(3), "archived": true })).await;
+    assert_eq!(find(json!({ "archived": true })).await, ["d"]);
+    assert_eq!(titles(&ok(&client, "list_archive", json!({})).await["cards"]), ["d"]);
+
+    let changes =
+        ok(&client, "list_changes", json!({ "since": "2020-01-01T03:00:00+03:00", "board_id": board, "limit": 1 }));
+    let changes = changes.await["changes"].clone();
+    assert_eq!(
+        (&changes[0]["kind"], &changes[0]["card"], &changes[0]["board"]),
+        (&json!("archived"), &json!("d"), &json!("Work"))
+    );
+    assert_eq!(ok(&client, "list_changes", json!({ "since": "2100-01-01T00:00:00Z" })).await["changes"], json!([]));
+}
+
+#[tokio::test]
+async fn cards_and_boards_can_be_copied() {
+    let service = Service::start().await;
+    let client = connect(&service, true, ProtocolVersion::V_2026_07_28).await;
+    let board =
+        ok(&client, "create_board", json!({ "name": "Template", "lists": ["First", "Last"] })).await["id"].clone();
+    let view = ok(&client, "get_board", json!({ "board_id": board })).await;
+    let list = view["lists"][1]["id"].clone();
+    ok(&client, "update_list", json!({ "list_id": list, "collects_done": true })).await;
+    let label = ok(&client, "save_label", json!({ "name": "Bug", "color": "red" })).await["id"].clone();
+    let new =
+        json!({ "list_id": list, "title": "Card", "description": "Text", "due": "2027-01-01", "label_ids": [label] });
+    let card = ok(&client, "create_card", new).await["id"].clone();
+    for name in ["One", "Two"] {
+        let items = json!([{ "text": format!("{name} 1"), "done": true }, { "text": format!("{name} 2") }]);
+        ok(&client, "set_checklist", json!({ "card_id": card, "name": name, "items": items })).await;
+    }
+    ok(&client, "update_card", json!({ "card_id": card, "done": true })).await;
+
+    let copy = ok(&client, "copy_card", json!({ "card_id": card, "list_id": 1, "title": "Copy" })).await;
+    let copy = ok(&client, "get_card", json!({ "card_id": copy["id"] })).await;
+    assert_eq!((&copy["title"], &copy["description"], &copy["done"]), (&json!("Copy"), &json!("Text"), &json!(false)));
+    assert_eq!((&copy["due"], &copy["labels"][0]["id"]), (&json!("2027-01-01"), &label));
+    assert_eq!(copy["checklists"][1]["items"][1]["text"], "Two 2");
+    assert_eq!((&copy["checklist_total"], &copy["checklist_done"]), (&json!(4), &json!(0)));
+
+    let new = json!({ "board_id": board, "name": "New", "with_cards": true });
+    let new = ok(&client, "copy_board", new).await["id"].clone();
+    let view = ok(&client, "get_board", json!({ "board_id": new })).await;
+    assert_eq!((&view["name"], &view["lists"][0]["name"]), (&json!("New"), &json!("First")));
+    assert_eq!(
+        (&view["lists"][1]["collects_done"], &view["lists"][1]["cards"][0]["title"]),
+        (&json!(true), &json!("Card"))
+    );
+    ok(&client, "update_board", json!({ "board_id": new, "before_board_id": board })).await;
+    assert_eq!(ok(&client, "list_boards", json!({})).await["boards"][0]["id"], new);
+
+    let comment = ok(&client, "add_comment", json!({ "card_id": card, "body": "x" })).await["id"].clone();
+    let change = |id: &Value| json!({ "comment_id": id, "body": "y" });
+    assert_eq!(ok(&client, "update_comment", change(&comment)).await["body"], "y");
+    let other = service.post(&format!("/api/cards/{card}/comments"), json!({ "body": "mine" })).await["id"].clone();
+    assert_eq!(call(&client, "update_comment", change(&other)).await.is_error, Some(true));
+}
+
+#[tokio::test]
 async fn readers_cannot_write() {
     let service = Service::start().await;
     for version in [ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25] {
         let client = connect(&service, false, version).await;
         let tools = client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 9);
         let new = json!({ "list_id": 1, "title": "x" }).as_object().unwrap().clone();
         assert!(client.call_tool(CallToolRequestParams::new("create_card").with_arguments(new)).await.is_err());
         assert_eq!(ok(&client, "list_boards", json!({})).await["inbox"]["cards"], json!([]));
