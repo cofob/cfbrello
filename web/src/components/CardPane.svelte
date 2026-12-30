@@ -118,6 +118,7 @@
           aria-label="Title"
           maxlength="500"
           enterkeyhint="done"
+          readonly={card.event_url != null}
           bind:value={title}
           onfocus={() => (editing = true)}
           onblur={saveTitle}

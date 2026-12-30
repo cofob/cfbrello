@@ -545,6 +545,9 @@ main:is([data-look="image"], [data-look="vivid"], [data-look="mesh"]) :is(.board
 }
 .add-button--frame { inline-size: 100%; min-block-size: 4rem; border: 1px dashed var(--cf-color-border-strong); justify-content: center; }
 .picker { min-block-size: var(--cf-control-height-sm); border: 1px solid var(--cf-color-border); }
+a.picker { text-decoration: none; }
+.period { display: grid; grid-template-columns: 1fr 1fr; gap: var(--cf-space-2); }
+.calendars { display: grid; grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 11rem)); gap: var(--cf-space-2); align-items: center; }
 .picker--title, .picker--place { border-color: transparent; }
 .picker--place { max-inline-size: 100%; & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
 

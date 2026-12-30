@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{mentions::card_number, *};
+use super::{dates::Period, mentions::card_number, *};
 
-pub(super) const COLUMNS: &str = "c.id, c.list_id, c.title, c.due, c.done_at IS NOT NULL AS done,
+pub(super) const COLUMNS: &str = "c.id, c.list_id, c.title, c.start, c.due, c.done_at IS NOT NULL AS done,
   c.archived_at IS NOT NULL AS archived,
   coalesce(c.archived_at, list.archived_at, board.archived_at) AS archived_at, c.description <> '' AS has_description, c.cover_attachment_id AS cover,
   (SELECT json_group_array(json_object('id', l.id, 'name', l.name, 'color', l.color) ORDER BY l.id)
@@ -14,6 +14,9 @@ pub(super) const COLUMNS: &str = "c.id, c.list_id, c.title, c.due, c.done_at IS 
    WHERE k.card_id = c.id) AS checklist_total,
   (SELECT count(*) FROM comment WHERE card_id = c.id) AS comments,
   (SELECT count(*) FROM attachment WHERE card_id = c.id) AS attachments,
+  (SELECT url FROM google_import WHERE card_id = c.id AND occurrence IS NOT NULL
+   AND EXISTS (SELECT 1 FROM google_account WHERE refresh_token <> '')) AS event_url,
+  EXISTS (SELECT 1 FROM google_import WHERE card_id = c.id AND occurrence IS NOT NULL AND repeats) AS repeats,
   list.name AS list, list.board_id, board.name AS board";
 pub(super) const TABLES: &str =
     "FROM card c JOIN list ON list.id = c.list_id LEFT JOIN board ON board.id = list.board_id";
@@ -38,25 +41,6 @@ struct Texts {
 struct Place {
     card_id: i64,
     board_id: Option<i64>,
-}
-
-/// Accepts a date or a date with minutes, and returns None for an empty string.
-fn parse_due(value: &str) -> Result<Option<String>> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Ok(None);
-    }
-    if value.len() == 10
-        && let Ok(date) = value.parse::<jiff::civil::Date>()
-    {
-        return Ok(Some(date.to_string()));
-    }
-    if value.contains('T')
-        && let Ok(time) = value.parse::<jiff::civil::DateTime>()
-    {
-        return Ok(Some(time.strftime("%Y-%m-%dT%H:%M").to_string()));
-    }
-    bad("The due date must be YYYY-MM-DD or YYYY-MM-DDTHH:MM")
 }
 
 /// Turns user text into an FTS5 query in which every word is a prefix.
@@ -139,7 +123,7 @@ impl Store {
         Ok(())
     }
 
-    /// Cards with a due date from `from` to `to`. Both days are included.
+    /// Cards that are due from `from` to `to`, or that have a part of their period there. Both days are included.
     pub async fn due_cards(
         &self,
         from: Option<&str>,
@@ -148,7 +132,7 @@ impl Store {
     ) -> Result<Vec<LocatedCard>> {
         let query = format!(
             "SELECT {COLUMNS} {TABLES} WHERE {VISIBLE} AND c.due IS NOT NULL AND (?1 IS NULL OR date(c.due) >= date(?1))
-             AND (?2 IS NULL OR date(c.due) <= date(?2)) AND (?3 OR c.done_at IS NULL) ORDER BY c.due, c.id LIMIT 1000"
+             AND (?2 IS NULL OR date(coalesce(c.start, c.due)) <= date(?2)) AND (?3 OR c.done_at IS NULL) ORDER BY c.due, c.id LIMIT 1000"
         );
         self.db.all(sql!(query, from, to, include_done)).await
     }
@@ -224,8 +208,8 @@ impl Store {
         let copy = self.next_id("card").await?;
         self.write(sql!(
             format!(
-                "INSERT INTO card (id, list_id, title, description, due, position)
-                 SELECT ?1, ?2, coalesce(?3, title), description, due, {} FROM card WHERE id = ?4",
+                "INSERT INTO card (id, list_id, title, description, start, due, position)
+                 SELECT ?1, ?2, coalesce(?3, title), description, start, due, {} FROM card WHERE id = ?4",
                 end_of("card", "list_id = ?2")
             ),
             copy,
@@ -280,8 +264,12 @@ impl Store {
 
     /// Returns the ID of the new card.
     pub async fn create_card(&self, new: &NewCard) -> Result<i64> {
-        let list = self.list(new.list_id).await?;
+        let mut list = self.list(new.list_id).await?;
         let title = name(&new.title)?;
+        let period = Period::default().change(new.fields.start.as_deref(), new.fields.due.as_deref())?;
+        if let Some(better) = self.list_for(&list, &period).await? {
+            list = better;
+        }
         let id = self.next_id("card").await?;
         self.write(sql!(
             format!(
@@ -301,8 +289,8 @@ impl Store {
         if let Some(description) = &new.fields.description {
             self.write(sql!("UPDATE card SET description = ? WHERE id = ?", description, id));
         }
-        if let Some(due) = &new.fields.due {
-            self.write(sql!("UPDATE card SET due = ? WHERE id = ?", parse_due(due)?, id));
+        if period.due.is_some() {
+            self.write(sql!("UPDATE card SET start = ?, due = ? WHERE id = ?", period.start, period.due, id));
         }
         if let Some(labels) = &new.fields.label_ids {
             self.set_labels(id, labels);
@@ -323,6 +311,19 @@ impl Store {
     }
 
     pub async fn update_card(&self, id: i64, patch: &CardPatch) -> Result<()> {
+        let old = self.located_card(id).await?.card;
+        let period = Period::of(&old);
+        if old.event_url.is_some()
+            && (patch.title.as_ref().is_some_and(|title| title.trim() != old.title)
+                || period.change(patch.start.as_deref(), patch.due.as_deref())? != period)
+        {
+            return bad("This card shows an event. Change its title and dates in Google Calendar.");
+        }
+        self.edit_card(id, patch).await
+    }
+
+    /// Also changes what only Google can change.
+    pub(super) async fn edit_card(&self, id: i64, patch: &CardPatch) -> Result<()> {
         let LocatedCard { card: old, board_id: board, list: from, .. } = self.located_card(id).await?;
         self.touch_card(id, board);
         if let Some(title) = &patch.title {
@@ -340,11 +341,16 @@ impl Store {
                 self.log_card(id, board, "described", json!({}));
             }
         }
-        if let Some(due) = &patch.due {
-            let due = parse_due(due)?;
-            if due != old.due {
-                self.write(sql!("UPDATE card SET due = ? WHERE id = ?", due, id));
-                self.log_card(id, board, "due_changed", json!({ "from": old.due, "to": due }));
+        let period = Period::of(&old).change(patch.start.as_deref(), patch.due.as_deref())?;
+        if period != Period::of(&old) {
+            self.write(sql!("UPDATE card SET start = ?, due = ? WHERE id = ?", period.start, period.due, id));
+            let data = json!({ "from": old.due, "to": period.due, "start": period.start });
+            self.log_card(id, board, "due_changed", data);
+            if !patch.done.unwrap_or(old.done)
+                && !patch.archived.unwrap_or(old.archived)
+                && let Some(list) = self.list_for(&self.list(old.list_id).await?, &period).await?
+            {
+                self.move_by_rule(id, &from, false, &list).await?;
             }
         }
         if let Some(labels) = &patch.label_ids {
@@ -367,10 +373,7 @@ impl Store {
                 && let Some(list) = self.collector(board).await?
                 && list.id != old.list_id
             {
-                self.write(sql!("UPDATE card SET list_id = ? WHERE id = ?", list.id, id));
-                self.reorder("card", "list_id", Some(list.id), &[id], None).await?;
-                self.log_card(id, board, "moved", json!({ "from": from, "to": list.name, "rule": list.name }));
-                self.apply_rules(id, true, &list);
+                self.move_by_rule(id, &from, true, &list).await?;
             }
         }
         if let Some(cover) = patch.cover {
@@ -415,6 +418,15 @@ impl Store {
                 self.apply_rules(id, old.card.done, &list);
             }
         }
+        Ok(())
+    }
+
+    /// Moves a card to the end of a list that wants it. `from` is the name of its list.
+    pub(super) async fn move_by_rule(&self, id: i64, from: &str, done: bool, list: &List) -> Result<()> {
+        self.write(sql!("UPDATE card SET list_id = ? WHERE id = ?", list.id, id));
+        self.reorder("card", "list_id", Some(list.id), &[id], None).await?;
+        self.log_card(id, list.board_id, "moved", json!({ "from": from, "to": list.name, "rule": list.name }));
+        self.apply_rules(id, done, list);
         Ok(())
     }
 

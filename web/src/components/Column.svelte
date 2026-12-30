@@ -26,7 +26,7 @@
   let editingRules = $state(false);
 
   const patch = (body: ListPatch) => store.updateList(list.id, body);
-  const automated = $derived(list.mark_cards !== "keep" || list.add_label_id !== null || list.collects_done || list.archive_after_days !== null);
+  const automated = $derived(list.mark_cards !== "keep" || list.add_label_id !== null || list.collects_done || list.archive_after_days !== null || list.takes_due !== "none");
   /** Puts the list before the previous one or after the next one. */
   function moveList(step: -1 | 1) {
     const lists = store.board?.lists ?? [];

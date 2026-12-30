@@ -78,6 +78,9 @@ import dev.cofob.cfbrello.data.UploadFile
 import dev.cofob.cfbrello.data.mentionedIn
 import dev.cofob.cfbrello.data.mentions
 import dev.cofob.cfbrello.data.temporaryId
+import dev.cofob.cfbrello.withDue
+import dev.cofob.cfbrello.withEnd
+import dev.cofob.cfbrello.withStart
 import dev.cofob.design.CfAlert
 import dev.cofob.design.CfAttachment
 import dev.cofob.design.CfAttachmentList
@@ -174,16 +177,13 @@ private fun CardContent(card: Card, history: List<Activity>, mentionedIn: List<C
         ) {
             Row(Modifier.padding(top = metrics.space2), Arrangement.spacedBy(metrics.space3)) {
                 DoneButton(card.done, { model.update(card, CardPatch(done = it)) }, "Done", Modifier.padding(top = 5.dp))
-                EditableText(
-                    card.title,
-                    { model.update(card, CardPatch(title = it)) },
-                    "Title",
-                    CfTypography.textXl.copy(
-                        color = if (card.done) CofobTheme.colors.textMuted else CofobTheme.colors.textStrong,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    Modifier.weight(1f),
+                val style = CfTypography.textXl.copy(
+                    color = if (card.done) CofobTheme.colors.textMuted else CofobTheme.colors.textStrong,
+                    fontWeight = FontWeight.SemiBold,
                 )
+                // Only Google changes the title of an event.
+                if (card.eventUrl != null) Text(card.title, Modifier.weight(1f), style = style)
+                else EditableText(card.title, { model.update(card, CardPatch(title = it)) }, "Title", style, Modifier.weight(1f))
             }
             Tools(card)
             Description(card)
@@ -252,6 +252,9 @@ private fun Tools(card: Card) {
     val context = LocalContext.current
     var labeling by remember { mutableStateOf(false) }
     var dating by remember { mutableStateOf(false) }
+    val uris = LocalUriHandler.current
+    // Only Google changes the dates of an event.
+    fun openDates() = if (card.eventUrl == null) dating = true else uris.openUri(card.eventUrl)
     val limit = LocalState.current.maxUpload
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         model.scope.launch {
@@ -271,12 +274,13 @@ private fun Tools(card: Card) {
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 card.labels.forEach { LabelChip(it, Modifier.clickable { labeling = true }) }
-                if (due != null) DueBadge(due, card.done, Modifier.clickable { dating = true }.padding(4.dp))
+                if (due != null) DueBadge(card, Modifier.clickable(enabled = card.eventUrl != "") { openDates() }.padding(4.dp))
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
             Tool(R.drawable.ic_tag, "Labels") { labeling = true }
-            Tool(R.drawable.ic_calendar_clock, "Due date") { dating = true }
+            if (card.eventUrl == null) Tool(R.drawable.ic_calendar_clock, "Due date") { dating = true }
+            else if (card.eventUrl.isNotEmpty()) Tool(R.drawable.ic_external_link, "Event") { openDates() }
             Tool(R.drawable.ic_list_plus, "Checklist") {
                 val name = if (card.checklists.isEmpty()) "Checklist" else "Checklist ${card.checklists.size + 1}"
                 model.perform(CreateChecklist(temporaryId(), card.id, name))
@@ -328,7 +332,7 @@ private fun DueDrawer(card: Card, onDismiss: () -> Unit) {
     val dates = LocalDates.current
     val due = Due.parse(card.due)
     val today = LocalDate.now()
-    fun set(new: Due?) = model.update(card, CardPatch(due = new?.toString().orEmpty()))
+    fun set(new: Due?) = model.update(card, card.withDue(new))
     CfDrawer(onDismiss, "Due date", footer = {
         if (due != null) CfButton({ set(null); onDismiss() }, variant = CfButtonVariant.Ghost) { Text("Remove the due date") }
         CfButton(onDismiss) { Text("Done") }
@@ -340,7 +344,10 @@ private fun DueDrawer(card: Card, onDismiss: () -> Unit) {
                 }
             }
             CfCalendar(due?.date, { set(Due(it, due?.time)) }, today = today, locale = Locale.ENGLISH, firstDayOfWeek = dates.firstDay)
-            CfTimeField(due?.time, { time -> if (due != null) set(Due(due.date, time)) }, Modifier.fillMaxWidth(), label = "Time", enabled = due != null, clearable = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
+                CfTimeField(Due.parse(card.start)?.time, { model.update(card, card.withStart(it)) }, Modifier.weight(1f), label = "From", enabled = due?.time != null, clearable = true)
+                CfTimeField(due?.time, { model.update(card, card.withEnd(it)) }, Modifier.weight(1f), label = "Until", enabled = due != null, clearable = true)
+            }
         }
     }
 }

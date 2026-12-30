@@ -110,6 +110,8 @@ class ReduceTest {
         assertEquals(listOf(2L), collects.lists.filter { it.collectsDone }.map { it.id })
         val archives = after(UpdateList(2, ListPatch(archiveAfterDays = 7)))
         assertEquals(7, archives.list(2)!!.archiveAfterDays)
+        val takes = after(UpdateList(2, ListPatch(takesDue = Takes.Today)), UpdateList(4, ListPatch(takesDue = Takes.Today)))
+        assertEquals(listOf(4L), takes.lists.filter { it.takesDue == Takes.Today }.map { it.id })
         assertEquals(7, reduce(archives, UpdateList(2, ListPatch(color = Tone.Red))).list(2)!!.archiveAfterDays)
         assertNull(reduce(archives, UpdateList(2, ListPatch(archiveAfterDays = 0))).list(2)!!.archiveAfterDays)
     }

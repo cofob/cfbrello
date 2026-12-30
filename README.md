@@ -77,7 +77,11 @@ In the automations of a list, set after how many days its cards go to the archiv
 
 ## Google Calendar and Google Tasks
 
-Cards with a time are events in the calendar `cfbrello`, and cards with only a date are tasks. Changes go in both directions, new tasks come into the Inbox, and the planner shows your other calendars.
+Cards with a time are events in the calendar `cfbrello`, and cards with only a date are tasks. Changes go in both directions, new tasks come into the Inbox, and the planner shows your other calendars. A card can have a start, and then its event has this period. Without a start, the event has 30 minutes and ends when the card is due.
+
+Events of your other calendars can be cards: choose a board and a label for a calendar in Settings → Connections. Cards show the events of the next 30 days, and only Google changes their titles and dates. A series has one card with its next event. When this event is over or the card is done, the card gets the dates of the one after it. A card of an event that does not repeat is done when the event is over.
+
+A list can take cards by their date: for today, for this week, or for later. Open cards with a date move between these lists of a board. The days follow the time zone of your Google Calendar, or UTC without a connection.
 
 In Google Cloud, enable the Calendar API and the Tasks API, and create an OAuth client for a web application with the redirect URI `https://<host>/auth/google/callback`. Publish the app: in the status "Testing", the access ends after 7 days. Then set `CFBRELLO_GOOGLE_CLIENT_ID` and `CFBRELLO_GOOGLE_CLIENT_SECRET`, and connect in Settings → Connections.
 

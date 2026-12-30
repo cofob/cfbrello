@@ -8,7 +8,7 @@ const BOARD: &str = "SELECT b.id, b.name, b.color, b.starred, b.archived_at IS N
    WHERE l.board_id = b.id AND l.archived_at IS NULL AND c.archived_at IS NULL) AS cards
   FROM board b";
 pub(super) const LIST_COLUMNS: &str = "SELECT id, board_id, name, color, archived_at IS NOT NULL AS archived,
-  archived_at, mark_cards, add_label_id, collects_done, archive_after_days, sort_cards";
+  archived_at, mark_cards, add_label_id, collects_done, archive_after_days, sort_cards, takes_due";
 
 pub(super) fn all(archived: bool) -> Statement {
     let order = "ORDER BY b.starred DESC, b.position, b.id";
@@ -74,9 +74,9 @@ impl Store {
             let copy = self.next_id("list").await?;
             self.write(sql!(
                 "INSERT INTO list (id, board_id, name, color, position, mark_cards, add_label_id, collects_done,
-                   archive_after_days, sort_cards)
+                   archive_after_days, sort_cards, takes_due)
                  SELECT ?, ?, name, color, position, mark_cards, add_label_id, collects_done, archive_after_days,
-                   sort_cards
+                   sort_cards, takes_due
                  FROM list WHERE id = ?",
                 copy,
                 new,
@@ -189,6 +189,7 @@ impl Store {
                 collects_done: None,
                 archive_after_days: None,
                 sort_cards: Some(_),
+                takes_due: None,
             }
         );
         let old = if only_sort { self.list(id).await? } else { self.own_list(id).await? };
@@ -208,6 +209,13 @@ impl Store {
         {
             return bad("A list that collects done cards cannot open them again");
         }
+        let takes = patch.takes_due.unwrap_or(old.takes_due);
+        if takes != Takes::None
+            && (patch.collects_done.unwrap_or(old.collects_done)
+                || patch.mark_cards.unwrap_or(old.mark_cards) == Mark::Done)
+        {
+            return bad("A list for done cards cannot take cards by their date");
+        }
         if let Some(mark) = patch.mark_cards {
             self.write(sql!("UPDATE list SET mark_cards = ? WHERE id = ?", mark, id));
         }
@@ -217,6 +225,13 @@ impl Store {
         if let Some(collects) = patch.collects_done {
             let query = "UPDATE list SET collects_done = (id = ?1 AND ?2) WHERE id = ?1 OR (?2 AND board_id = ?3)";
             self.write(sql!(query, id, collects, old.board_id));
+        }
+        if patch.takes_due.is_some() {
+            if takes != Takes::None {
+                let query = "UPDATE list SET takes_due = 'none' WHERE board_id = ? AND takes_due = ?";
+                self.write(sql!(query, old.board_id, takes));
+            }
+            self.write(sql!("UPDATE list SET takes_due = ? WHERE id = ?", takes, id));
         }
         if let Some(days) = patch.archive_after_days {
             if !(0..=3650).contains(&days) {

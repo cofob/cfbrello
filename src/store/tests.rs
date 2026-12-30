@@ -5,6 +5,26 @@ use tempfile::TempDir;
 use super::*;
 use crate::{app::App, error::Error, server::Options};
 
+/// The schema until a version.
+fn old_database(version: usize) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let migrations = [
+        include_str!("../../migrations/001_init.sql"),
+        include_str!("../../migrations/002_appearance.sql"),
+        include_str!("../../migrations/003_changes.sql"),
+        include_str!("../../migrations/004_rules.sql"),
+        include_str!("../../migrations/005_google.sql"),
+        include_str!("../../migrations/006_app.sql"),
+        include_str!("../../migrations/007_archive.sql"),
+        include_str!("../../migrations/008_card_numbers.sql"),
+        include_str!("../../migrations/009_sort.sql"),
+    ];
+    for migration in &migrations[..version] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn
+}
+
 fn app() -> (App, TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_str().unwrap();
@@ -255,17 +275,7 @@ async fn old_cards_go_to_the_archive() {
 
 #[test]
 fn old_databases_know_when_cards_came() {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    for migration in [
-        include_str!("../../migrations/001_init.sql"),
-        include_str!("../../migrations/002_appearance.sql"),
-        include_str!("../../migrations/003_changes.sql"),
-        include_str!("../../migrations/004_rules.sql"),
-        include_str!("../../migrations/005_google.sql"),
-        include_str!("../../migrations/006_app.sql"),
-    ] {
-        conn.execute_batch(migration).unwrap();
-    }
+    let conn = old_database(6);
     conn.execute_batch(
         "INSERT INTO card (id, list_id, title, position, created_at) VALUES (1, 1, 'a', 0, '2026-01-01T00:00:00Z'),
            (2, 1, 'b', 1, '2026-01-01T00:00:00Z');
@@ -386,4 +396,190 @@ async fn lists_sort_their_cards() {
     assert_eq!(app.store().inbox().await.unwrap().list.sort_cards, Sort::Newest);
     let both = ListPatch { sort_cards: Some(Sort::Manual), name: Some("Other".into()), ..Default::default() };
     assert!(matches!(change!(app, update_list(INBOX, &both)), Err(Error::BadRequest(_))));
+}
+
+#[test]
+fn old_events_keep_their_places() {
+    let conn = old_database(9);
+    conn.execute_batch(
+        "INSERT INTO card (id, list_id, title, position, due) VALUES (1, 1, 'deadline', 0, '2026-12-31T16:22'),
+           (2, 1, 'long', 1, '2026-12-31T23:00'), (3, 1, 'from Google', 2, '2026-12-31T10:00'),
+           (4, 1, 'task', 3, '2026-12-31'), (5, 1, 'moved', 4, '2027-01-01T10:00');
+         INSERT INTO google_link (card_id, kind, remote_id, title, due, done, minutes, notes) VALUES
+           (1, 'event', 'a', 'deadline', '2026-12-31T16:22', 0, 30, 'x'),
+           (2, 'event', 'b', 'long', '2026-12-31T23:00', 0, 120, 'x'),
+           (3, 'event', 'c', 'from Google', '2026-12-31T10:00', 0, 30, NULL),
+           (4, 'task', 'd', 'task', '2026-12-31', 0, 30, 'x'),
+           (5, 'event', 'e', 'moved', '2026-12-31T10:00', 0, 60, 'x');",
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("../../migrations/010_calendar.sql")).unwrap();
+    let period = |table: &str, id: &str, card: i64| -> (Option<String>, String) {
+        let query = format!("SELECT start, due FROM {table} WHERE {id} = ?");
+        conn.query_row(&query, [card], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+    };
+    let both = |start: &str, due: &str| (Some(start.to_owned()).filter(|start| !start.is_empty()), due.to_owned());
+    // The deadline stays, so the event moves with the next synchronization.
+    assert_eq!(period("card", "id", 1), both("", "2026-12-31T16:22"));
+    assert_eq!(period("google_link", "card_id", 1), both("", "2026-12-31T16:52"));
+    for (card, expected) in [
+        (2, both("2026-12-31T23:00", "2027-01-01T01:00")),
+        (3, both("2026-12-31T10:00", "2026-12-31T10:30")),
+        (4, both("", "2026-12-31")),
+    ] {
+        assert_eq!(period("card", "id", card), expected);
+        assert_eq!(period("google_link", "card_id", card), expected);
+    }
+    assert_eq!(period("card", "id", 5), both("", "2027-01-01T10:00"));
+    let change: String = conn.query_row("SELECT data FROM change", [], |row| row.get(0)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&change).unwrap(), json!({ "boards": [], "cards": [2, 3] }));
+
+    // Without such cards, there is no change.
+    let empty = old_database(9);
+    empty.execute_batch(include_str!("../../migrations/010_calendar.sql")).unwrap();
+    assert_eq!(empty.query_row("SELECT count(*) FROM change", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn cards_go_to_the_lists_of_their_days() {
+    let (app, _dir) = app();
+    let names = ["Today", "Week", "Later", "Waiting", "Done"].map(String::from);
+    let board = change!(app, create_board("Home", Color::Blue, &names)).unwrap();
+    let ids: Vec<i64> =
+        app.store().board_with_lists(board).await.unwrap().lists.iter().map(|list| list.list.id).collect();
+    let [today, week, later, waiting, done] = ids[..] else { panic!() };
+    let rule = async |list: i64, takes: Takes| {
+        change!(app, update_list(list, &ListPatch { takes_due: Some(takes), ..Default::default() }))
+    };
+    for (list, takes) in [(today, Takes::Today), (week, Takes::Week), (later, Takes::Later)] {
+        rule(list, takes).await.unwrap();
+    }
+    let collects = ListPatch { collects_done: Some(true), ..Default::default() };
+    change!(app, update_list(done, &collects)).unwrap();
+    assert!(matches!(rule(done, Takes::Today).await, Err(Error::BadRequest(_))));
+    assert!(matches!(change!(app, update_list(today, &collects)), Err(Error::BadRequest(_))));
+    // Each day is the last one of a week for some start of the week, so this test works on all days.
+    let set_week = async |days_left: i64| {
+        let now: jiff::civil::Date = app.store().clock().await.unwrap().time[..10].parse().unwrap();
+        let start = (i64::from(now.weekday().to_sunday_zero_offset()) + days_left + 1).rem_euclid(7);
+        let preferences = Preferences { week_start: Some(start as u8), ..Default::default() };
+        app.mutate("ui", async |store| store.set_preferences(&preferences)).await.unwrap();
+    };
+    set_week(3).await;
+    let day = |days: i64| {
+        let time = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * days);
+        time.strftime("%Y-%m-%d").to_string()
+    };
+    let list_of = async |card: i64| app.store().located_card(card).await.unwrap().card.list_id;
+    let new = async |list_id: i64, due: String| {
+        let fields = NewCardFields { due: Some(due), ..Default::default() };
+        let new = NewCard { list_id, title: "Card".into(), top: false, fields };
+        change!(app, create_card(&new)).unwrap()
+    };
+    let due = async |card: i64, due: String| {
+        change!(app, update_card(card, &CardPatch { due: Some(due.clone()), ..Default::default() })).unwrap();
+    };
+
+    let card = new(later, day(0)).await;
+    assert_eq!(list_of(card).await, today);
+    for (days, list) in [(1, week), (3, week), (4, later), (-5, today)] {
+        due(card, day(days)).await;
+        assert_eq!(list_of(card).await, list, "{days}");
+    }
+    let history = app.store().card(card).await.unwrap().history;
+    assert_eq!(history[0].data, json!({ "from": "Later", "to": "Today", "rule": "Today" }));
+    // The start decides.
+    due(card, day(10)).await;
+    change!(app, update_card(card, &CardPatch { start: Some(day(2)), ..Default::default() })).unwrap();
+    assert_eq!(list_of(card).await, week);
+
+    // Other lists and cards without a date keep their cards.
+    let waits = new(waiting, day(0)).await;
+    let free = add(&app, later, "Free").await;
+    due(card, String::new()).await;
+    app.sort_by_date().await.unwrap();
+    assert_eq!((list_of(waits).await, list_of(free).await, list_of(card).await), (waiting, later, week));
+
+    // The owner can start earlier, and the day brings cards only closer.
+    let early = new(later, day(5)).await;
+    change!(app, move_card(early, today, None)).unwrap();
+    let next = new(later, day(5)).await;
+    let revision = app.revision().await.unwrap();
+    app.sort_by_date().await.unwrap();
+    assert_eq!(app.revision().await.unwrap(), revision);
+    set_week(6).await;
+    app.sort_by_date().await.unwrap();
+    assert_eq!((list_of(early).await, list_of(next).await), (today, week));
+    assert_eq!(&*app.store().card(next).await.unwrap().history[0].actor, "auto");
+    app.db.run(sql!("UPDATE card SET due = ? WHERE id = ?", day(0), next)).await.unwrap();
+    change!(app, update_card(early, &CardPatch { done: Some(true), ..Default::default() })).unwrap();
+    app.sort_by_date().await.unwrap();
+    assert_eq!((list_of(early).await, list_of(next).await), (done, today));
+
+    // One list of a board has a rule, and without a list for today, the week takes the card.
+    rule(waiting, Takes::Later).await.unwrap();
+    assert_eq!(app.store().list(later).await.unwrap().takes_due, Takes::None);
+    rule(today, Takes::None).await.unwrap();
+    assert_eq!(list_of(new(waiting, day(0)).await).await, week);
+}
+
+#[tokio::test]
+async fn events_that_are_over_are_done() {
+    let (app, _dir) = app();
+    let names = ["Later".into(), "Done".into()];
+    let board = change!(app, create_board("Home", Color::Blue, &names)).unwrap();
+    let done = app.store().board_with_lists(board).await.unwrap().lists[1].list.id;
+    let collects = ListPatch { collects_done: Some(true), ..Default::default() };
+    change!(app, update_list(done, &collects)).unwrap();
+    let calendar = ImportedCalendar { id: "own".into(), board_id: board, label_id: None };
+    change!(app, import_calendars(std::slice::from_ref(&calendar))).unwrap();
+    let event = |id: &str, occurrence: &str, day: &str| Occurrence {
+        event_id: id.into(),
+        occurrence: occurrence.into(),
+        repeats: !occurrence.is_empty(),
+        title: id.into(),
+        start: Some(format!("{day}T10:00")),
+        due: format!("{day}T11:00"),
+        ..Default::default()
+    };
+    // Returns whether something changed, and the title, the due date, and the list of each card.
+    let import = async |time: &str, events: &[Occurrence]| {
+        let clock = Clock::new(time.parse().unwrap(), None, 1).unwrap();
+        let changed = app.store().import_events(&calendar, events, &clock, false).await.unwrap();
+        change!(app, import_events(&calendar, events, &clock, true)).unwrap();
+        assert!(!app.store().import_events(&calendar, events, &clock, false).await.unwrap(), "{time}");
+        let mut cards = Vec::new();
+        for list in app.store().board_with_lists(board).await.unwrap().lists {
+            cards.extend(list.cards.into_iter().map(|card| (card.title, card.due.unwrap(), list.list.name.clone())));
+        }
+        cards.sort();
+        (changed, cards)
+    };
+    let card = |id: &str, day: &str, list: &str| (id.to_owned(), format!("{day}T11:00"), list.to_owned());
+    let (first, second) = (event("a", "", "2027-03-01"), event("b", "2027-03-01T10:00", "2027-03-01"));
+    let next = event("b", "2027-04-10T10:00", "2027-04-10");
+    let (_, cards) = import("2027-03-01T10:30:00Z", &[first.clone(), second]).await;
+    assert_eq!(cards, [card("a", "2027-03-01", "Later"), card("b", "2027-03-01", "Later")]);
+    // Google does not send what is over.
+    let over = [card("a", "2027-03-01", "Done"), card("b", "2027-03-01", "Done")];
+    assert_eq!(import("2027-03-01T11:00:00Z", &[]).await, (true, over.to_vec()));
+    assert_eq!(import("2027-03-02T11:00:00Z", &[]).await, (false, over.to_vec()));
+
+    // The next event of the series was too far away before.
+    let (_, cards) = import("2027-03-12T11:00:00Z", &[next]).await;
+    assert_eq!(cards, [card("a", "2027-03-01", "Done"), card("b", "2027-04-10", "Later")]);
+
+    // The owner can open a card again whose event is over.
+    let id = app.store().find_cards(&CardFilter { query: Some("a".into()), ..Default::default() }).await.unwrap();
+    let id = id[0].card.card.id;
+    let open = CardPatch { done: Some(false), title: Some("mine".into()), ..Default::default() };
+    change!(app, update_card(id, &open)).unwrap();
+    let next = event("b", "2027-04-10T10:00", "2027-04-10");
+    assert!(!import("2027-03-12T11:00:00Z", std::slice::from_ref(&next)).await.0);
+
+    // An event that is not there anymore takes its card away.
+    let (_, cards) = import("2027-03-12T11:00:00Z", &[]).await;
+    assert_eq!(cards, [card("mine", "2027-03-01", "Done")]);
+    let (_, cards) = import("2027-03-12T11:00:00Z", &[next]).await;
+    assert_eq!(cards.len(), 2);
 }

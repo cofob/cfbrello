@@ -75,6 +75,15 @@ enum class Sort(val label: String) {
     @SerialName("due") Due("By due date"),
 }
 
+/** Which dated cards of the board a list takes. */
+@Serializable
+enum class Takes(val label: String) {
+    @SerialName("none") None("No"),
+    @SerialName("today") Today("Today"),
+    @SerialName("week") Week("This week"),
+    @SerialName("later") Later("Later"),
+}
+
 /** A list with the order of its cards. */
 @Serializable
 data class CardList(
@@ -88,6 +97,7 @@ data class CardList(
     val collectsDone: Boolean = false,
     val archiveAfterDays: Int? = null,
     val sortCards: Sort = Sort.Manual,
+    val takesDue: Takes = Takes.None,
     val cardIds: List<Long> = emptyList(),
 )
 
@@ -119,6 +129,11 @@ data class Card(
     val list: String = "",
     val boardId: Long? = null,
     val board: String? = null,
+    /** When the work starts, in the format of [due]. */
+    val start: String? = null,
+    /** The event in Google Calendar that decides about the title and the dates. */
+    val eventUrl: String? = null,
+    val repeats: Boolean = false,
 )
 
 @Serializable
@@ -230,7 +245,21 @@ data class GoogleStatus(
 )
 
 @Serializable
-data class GoogleCalendar(val id: String, val name: String, val shown: Boolean)
+data class GoogleCalendar(
+    val id: String,
+    val name: String,
+    val shown: Boolean,
+    /** The board on which the events become cards. */
+    val boardId: Long? = null,
+    val labelId: Long? = null,
+)
+
+/** The choice of the calendars whose events become cards. */
+@Serializable
+data class CalendarImports(val imports: List<CalendarImport>)
+
+@Serializable
+data class CalendarImport(val id: String, val boardId: Long, val labelId: Long?)
 
 @Serializable
 data class GoogleEvent(val id: String, val title: String, val start: String, val lastDay: String, val url: String = "")

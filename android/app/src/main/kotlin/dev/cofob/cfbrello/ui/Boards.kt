@@ -73,8 +73,9 @@ import dev.cofob.cfbrello.data.ListSurface
 import dev.cofob.cfbrello.data.Look
 import dev.cofob.cfbrello.data.Mark
 import dev.cofob.cfbrello.data.MoveList
-import dev.cofob.cfbrello.data.Sort
 import dev.cofob.cfbrello.data.Picture
+import dev.cofob.cfbrello.data.Sort
+import dev.cofob.cfbrello.data.Takes
 import dev.cofob.cfbrello.data.Tone
 import dev.cofob.cfbrello.data.UpdateList
 import dev.cofob.cfbrello.data.temporaryId
@@ -583,7 +584,7 @@ private fun ListHeader(list: CardList, filter: LabelFilter?) {
         Alignment.CenterVertically,
     ) {
         CfHeading(list.name, Modifier.weight(1f), 2, CfHeadingSize.Sm, maxLines = 2)
-        if (list.markCards != Mark.Keep || list.addLabelId != null || list.collectsDone || list.archiveAfterDays != null) {
+        if (list.markCards != Mark.Keep || list.addLabelId != null || list.collectsDone || list.archiveAfterDays != null || list.takesDue != Takes.None) {
             Glyph(R.drawable.ic_zap, 14.dp, CofobTheme.colors.textMuted)
         }
         if (list.sortCards != Sort.Manual) {
@@ -657,6 +658,9 @@ private fun ListRules(list: CardList, onDismiss: () -> Unit) {
     var label by remember { mutableStateOf(list.addLabelId ?: 0) }
     var collects by remember { mutableStateOf(list.collectsDone) }
     var archives by remember { mutableStateOf(list.archiveAfterDays != null) }
+    var takes by remember { mutableStateOf(list.takesDue) }
+    // A list for done cards cannot take cards by their date.
+    val forDone = mark == Mark.Done || (collects && mark != Mark.Open)
     var days by remember { mutableStateOf<Double?>((list.archiveAfterDays ?: 14).toDouble()) }
     CfDialog(onDismiss, "Automations of \"${list.name}\"", size = CfSize.Sm, footer = {
         CfButton(onDismiss, variant = CfButtonVariant.Secondary) { Text("Cancel") }
@@ -666,6 +670,7 @@ private fun ListRules(list: CardList, onDismiss: () -> Unit) {
                 addLabelId = label,
                 collectsDone = collects && mark != Mark.Open,
                 archiveAfterDays = if (archives) days?.toInt()?.coerceIn(1, 3650) ?: 14 else 0,
+                takesDue = if (forDone) Takes.None else takes,
             )
             model.perform(UpdateList(list.id, patch))
             onDismiss()
@@ -692,6 +697,15 @@ private fun ListRules(list: CardList, onDismiss: () -> Unit) {
                 "Move done cards here",
                 enabled = mark != Mark.Open,
                 description = "A card of this board comes here when it is marked as done. Only one list can do this.",
+            )
+            CfSelect(
+                Takes.entries.map { CfOption(it, it.label) },
+                if (forDone) Takes.None else takes,
+                { takes = it },
+                Modifier.fillMaxWidth(),
+                label = "Take cards by their date",
+                hint = "Cards with a date move between the lists that have this rule. Only one list can take the same days.",
+                enabled = !forDone,
             )
             CfCheckbox(
                 archives,

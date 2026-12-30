@@ -68,6 +68,7 @@ data class ListPatch(
     val collectsDone: Boolean? = null,
     val archiveAfterDays: Int? = null,
     val sortCards: Sort? = null,
+    val takesDue: Takes? = null,
 )
 
 @Serializable @SerialName("list.update")
@@ -100,7 +101,7 @@ data class CreateCard(
     override val needs get() = labelIds + listId
 }
 
-/** An empty [due] removes the date, and 0 removes the [cover]. */
+/** An empty [due] or [start] removes the date, and 0 removes the [cover]. */
 @Serializable
 data class CardPatch(
     val title: String? = null,
@@ -110,6 +111,7 @@ data class CardPatch(
     val archived: Boolean? = null,
     val labelIds: List<Long>? = null,
     val cover: Long? = null,
+    val start: String? = null,
 ) {
     /** One change after another one. */
     operator fun plus(next: CardPatch) = CardPatch(
@@ -120,6 +122,7 @@ data class CardPatch(
         next.archived ?: archived,
         next.labelIds ?: labelIds,
         next.cover ?: cover,
+        next.start ?: start,
     )
 }
 

@@ -73,6 +73,8 @@
           {
             id: "due",
             label: "Due date",
+            // Only Google changes the dates of an event.
+            disabled: card.event_url != null,
             submenu: [
               due("today", "Today", 0),
               due("tomorrow", "Tomorrow", 1),

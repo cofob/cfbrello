@@ -38,6 +38,8 @@ import dev.cofob.cfbrello.DueState
 import dev.cofob.cfbrello.data.ApiException
 import dev.cofob.cfbrello.data.Card
 import dev.cofob.cfbrello.data.GoogleEvent
+import dev.cofob.cfbrello.firstDay
+import dev.cofob.cfbrello.isOn
 import dev.cofob.design.CfButton
 import dev.cofob.design.CfButtonVariant
 import dev.cofob.design.CfCalendar
@@ -78,9 +80,14 @@ fun PlannerPage() {
         }
     }
     val cards = remember(state.cards) { state.cards.values.mapNotNull { card -> Due.parse(card.due)?.let { it to card } }.sortedBy { (due) -> due.toString() } }
-    val byDay = remember(cards) { cards.groupBy({ it.first.date }, { it.second }) }
+    val byDay = remember(cards) {
+        val days = cards.flatMap { (due, card) ->
+            generateSequence(card.firstDay) { it.plusDays(1) }.takeWhile { it <= due.date }.take(MAX_DAYS).map { it to card }
+        }
+        days.groupBy({ it.first }, { it.second })
+    }
     val now = LocalDateTime.now()
-    val overdue = cards.filter { (due, card) -> due.state(card.done, now) == DueState.Overdue && due.date != day }.map { it.second }
+    val overdue = cards.filter { (due, card) -> due.state(card.done, now) == DueState.Overdue && !card.isOn(day) }.map { it.second }
     val calendar: @Composable (Modifier, Boolean) -> Unit = { modifier, narrow ->
         CfCalendar(
             day,
@@ -206,3 +213,6 @@ fun PlannedCard(card: Card, onClick: (() -> Unit)? = null, note: String? = null)
 }
 
 private const val MAX_MARKS = 4
+
+/** The planner shows no more days of one card. */
+private const val MAX_DAYS = 366

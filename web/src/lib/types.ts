@@ -52,12 +52,15 @@ export interface List {
   collects_done: boolean;
   archive_after_days: number | null;
   sort_cards: Sort;
+  takes_due: Takes;
 }
 export const sorts = { manual: "By hand", oldest: "Oldest first", newest: "Newest first", due: "By due date" };
 export type Sort = keyof typeof sorts;
+export const takes = { none: "No", today: "Today", week: "This week", later: "Later" };
+export type Takes = keyof typeof takes;
 export type Mark = "keep" | "done" | "open";
 /** 0 removes the label or the time. */
-export type ListPatch = Partial<Pick<List, "name" | "color" | "archived" | "mark_cards" | "collects_done" | "sort_cards"> & { add_label_id: number; archive_after_days: number }>;
+export type ListPatch = Partial<Pick<List, "name" | "color" | "archived" | "mark_cards" | "collects_done" | "sort_cards" | "takes_due"> & { add_label_id: number; archive_after_days: number }>;
 export interface Label {
   id: number;
   name: string;
@@ -67,6 +70,8 @@ export interface Card {
   id: number;
   list_id: number;
   title: string;
+  /** Local date, or local date and time, as in `due`. */
+  start: string | null;
   due: string | null;
   done: boolean;
   archived: boolean;
@@ -79,6 +84,9 @@ export interface Card {
   /** When it, its list, or its board went to the archive. */
   archived_at?: string;
   cover: number | null;
+  /** The event in Google Calendar that decides about the title and the dates. */
+  event_url: string | null;
+  repeats: boolean;
 }
 export interface LocatedCard extends Card {
   list: string;
@@ -143,6 +151,7 @@ export interface CardDetails extends LocatedCard {
 export interface CardPatch {
   title?: string;
   description?: string;
+  start?: string;
   due?: string;
   done?: boolean;
   archived?: boolean;
@@ -171,10 +180,18 @@ export interface Connection {
   created_at: number;
   last_used_at: number | null;
 }
+export interface GoogleCalendar {
+  id: string;
+  name: string;
+  shown: boolean;
+  /** The board on which the events become cards. */
+  board_id: number | null;
+  label_id: number | null;
+}
 export interface GoogleStatus {
   available: boolean;
   connected: boolean;
-  calendars: { id: string; name: string; shown: boolean }[];
+  calendars: GoogleCalendar[];
   synced_at: number;
   error: string | null;
 }

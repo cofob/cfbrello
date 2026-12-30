@@ -1,6 +1,7 @@
 import { toast } from "@cofob2/design-system-svelte";
 import { api, ApiError } from "./api";
 import { applyAppearance } from "./appearance";
+import { movedStart } from "./dates";
 import { transition } from "./motion.svelte";
 import { boardOf, cardOf, go } from "./router.svelte";
 import { sorts } from "./types";
@@ -319,11 +320,12 @@ class Store {
   }
 
   updateCard(id: number, patch: CardPatch) {
-    const { label_ids, description, archived, due, cover, ...same } = patch;
+    const { label_ids, description, archived, start, due, cover, ...same } = patch;
     const labels = label_ids && this.labels.filter((label) => label_ids.includes(label.id));
     const changes: Partial<Card> = {
       ...same,
       ...(due !== undefined && { due: due || null }),
+      ...(start !== undefined && { start: start || null }),
       ...(cover !== undefined && { cover: cover || null }),
       ...(labels && { labels }),
       ...(description !== undefined && { has_description: description !== "" }),
@@ -331,11 +333,13 @@ class Store {
     return this.change(
       () => api.patch(`/cards/${id}`, patch),
       () => {
-        this.#editCard(id, (card) => (archived ? null : { ...card, ...changes }));
+        const moved = (card: Card) => due !== undefined && start === undefined && due !== (card.due ?? "") && { start: movedStart(card, due) };
+        this.#editCard(id, (card) => (archived ? null : { ...card, ...changes, ...moved(card) }));
         if (this.card?.id === id)
           this.card = {
             ...this.card,
             ...changes,
+            ...moved(this.card),
             ...(description !== undefined && { description }),
             ...(archived !== undefined && { archived }),
           };

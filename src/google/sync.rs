@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{
     Account,
     client::{Answer, Client, Service},
-    create_calendar, moment,
+    create_calendar, import, period,
 };
 use crate::{
     app::App,
@@ -20,10 +20,10 @@ use crate::{
 };
 
 /// The actor of changes that come from Google.
-const ACTOR: &str = "google";
+pub(super) const ACTOR: &str = "google";
 /// A Worker can send only 50 requests at a time on the Free plan, so the rest waits for the next time.
 const WRITES: u32 = 40;
-/// Length of a new event in minutes.
+/// Length in minutes of an event whose card has no start.
 const MINUTES: i64 = 30;
 const DONE: &str = "✓ ";
 const LIST: &str = "@default";
@@ -49,8 +49,7 @@ pub async fn sync(app: &App, mut force: bool) -> Result<Progress> {
     while progress != Progress::More
         && let Some(account) = claim(app, force).await?
     {
-        force = false;
-        let result = run(app, account, &mut writes).await;
+        let result = run(app, account, std::mem::take(&mut force), &mut writes).await;
         let error = match &result {
             Ok(()) => None,
             Err(error) => {
@@ -76,15 +75,17 @@ async fn claim(app: &App, force: bool) -> Result<Option<Account>> {
     app.db.optional(sql!(query, force)).await
 }
 
-async fn run(app: &App, mut account: Account, writes: &mut u32) -> Result<()> {
+async fn run(app: &App, mut account: Account, force: bool, writes: &mut u32) -> Result<()> {
     let client = account.client(app).await?;
     let mut sync = Sync { app, client: &client, account: &mut account, writes };
     sync.pull().await?;
+    // A problem with another calendar does not stop the cards.
+    let imported = import::run(app, &client, &sync.account.time_zone, force, sync.writes).await;
     let revision = app.revision().await?;
     if sync.push().await? {
         app.db.run(sql!("UPDATE google_account SET revision = ?", revision)).await?;
     }
-    Ok(())
+    imported
 }
 
 /// An event or a task as Google sends it.
@@ -92,7 +93,6 @@ struct Remote {
     kind: Kind,
     id: String,
     item: Item,
-    minutes: i64,
     notes: String,
     deleted: bool,
     /// A part of something larger: a subtask, or an event that repeats.
@@ -102,19 +102,16 @@ struct Remote {
 impl Remote {
     fn event(value: &Value) -> Option<Self> {
         let title = text(value, "summary");
-        let due = moment(&value["start"]);
-        let time = |name: &str| moment(&value[name])?.parse::<civil::DateTime>().ok();
-        let minutes = match (time("start"), time("end")) {
-            (Some(start), Some(end)) if value["start"]["dateTime"].is_string() => {
-                start.duration_until(end).as_mins().clamp(0, 7 * 24 * 60)
-            }
-            _ => MINUTES,
-        };
+        let (start, due) = period(value).unzip();
         Some(Self {
             kind: Kind::Event,
             id: value["id"].as_str()?.to_owned(),
-            item: Item { title: short(title.strip_prefix(DONE).unwrap_or(title)), due, done: title.starts_with(DONE) },
-            minutes,
+            item: Item {
+                title: short(title.strip_prefix(DONE).unwrap_or(title)),
+                start: start.flatten(),
+                due,
+                done: title.starts_with(DONE),
+            },
             notes: text(value, "description").to_owned(),
             deleted: value["status"] == "cancelled",
             is_part: !value["recurrence"].is_null() || !value["recurringEventId"].is_null(),
@@ -127,10 +124,10 @@ impl Remote {
             id: value["id"].as_str()?.to_owned(),
             item: Item {
                 title: short(text(value, "title")),
+                start: None,
                 due: value["due"].as_str().and_then(|due| due.get(..10)).map(str::to_owned),
                 done: value["status"] == "completed",
             },
-            minutes: MINUTES,
             notes: text(value, "notes").to_owned(),
             deleted: value["deleted"] == true,
             is_part: !value["parent"].is_null(),
@@ -138,8 +135,8 @@ impl Remote {
     }
 
     fn link(&self, card_id: i64, notes: Option<String>) -> Link {
-        let Self { kind, id, item, minutes, .. } = self;
-        Link { card_id, kind: *kind, remote_id: id.clone(), item: item.clone(), minutes: *minutes, notes }
+        let Self { kind, id, item, .. } = self;
+        Link { card_id, kind: *kind, remote_id: id.clone(), item: item.clone(), notes }
     }
 }
 
@@ -147,8 +144,14 @@ fn text<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap_or_default()
 }
 
+/// The start of the event of a card that has only a deadline.
+fn usual_start(due: &str) -> Result<String> {
+    let start = due.parse::<civil::DateTime>()?.checked_sub(MINUTES.minutes())?;
+    Ok(start.strftime("%Y-%m-%dT%H:%M").to_string())
+}
+
 /// The title as a card can have it.
-fn short(title: &str) -> String {
+pub(super) fn short(title: &str) -> String {
     title.trim().chars().take(500).collect::<String>().trim_end().to_owned()
 }
 
@@ -193,9 +196,17 @@ impl Sync<'_> {
         if remote.is_part || (!remote.deleted && remote.item.title.is_empty()) {
             return Ok(());
         }
-        let new = remote.link(link.card_id, link.notes.clone());
+        let mut new = remote.link(link.card_id, link.notes.clone());
+        // With its usual length, the event still shows only the deadline.
+        if link.item.start.is_none()
+            && let Item { start: Some(start), due: Some(due), .. } = &new.item
+            && due.contains('T')
+            && *start == usual_start(due)?
+        {
+            new.item.start = None;
+        }
         if !remote.deleted && new.item == link.item {
-            return if new.minutes == link.minutes { Ok(()) } else { self.app.db.run(new.save()).await };
+            return Ok(());
         }
         let new = (!remote.deleted).then_some(&new);
         self.app.mutate(ACTOR, async |store| store.pull(link, new).await).await
@@ -304,22 +315,20 @@ impl Sync<'_> {
 
     async fn push_card(&mut self, card: &SharedCard, link: Option<Link>) -> Result<bool, Refused> {
         let kind = match (&card.item.due, &link) {
-            (Some(due), _) if due.contains('T') => Some(Kind::Event),
+            (Some(due), _) if due.contains('T') || card.item.start.is_some() => Some(Kind::Event),
             (Some(_), _) | (None, Some(Link { kind: Kind::Task, .. })) => Some(Kind::Task),
             (None, _) => None,
         };
         let text = format!("{}\n\n{}", card.description, self.card_url(card.id)).trim_start().to_owned();
         let hash = secret::hash(&text);
-        let mut minutes = MINUTES;
         if let Some(link) = link {
-            minutes = link.minutes;
             if Some(link.kind) == kind {
                 let notes = link.notes.as_ref().map(|_| hash.clone());
                 if link.item == card.item && link.notes == notes {
                     return Ok(true);
                 }
                 let text = notes.is_some().then_some(text.as_str());
-                let body = self.body(link.kind, &card.item, minutes, text)?;
+                let body = self.body(link.kind, &card.item, text)?;
                 let Some(answer) = self.write(Method::PATCH, link.kind, Some(&link.remote_id), Some(&body)).await?
                 else {
                     return Ok(false);
@@ -335,7 +344,7 @@ impl Sync<'_> {
             self.app.db.run(link.forget()).await?;
         }
         let Some(kind) = kind else { return Ok(true) };
-        let mut body = self.body(kind, &card.item, minutes, Some(&text))?;
+        let mut body = self.body(kind, &card.item, Some(&text))?;
         if kind == Kind::Event {
             body["id"] = event_id(&self.account.origin, card.id).into();
             body["status"] = "confirmed".into();
@@ -349,24 +358,28 @@ impl Sync<'_> {
         }
         let created = answer.good().map_err(refused)?;
         let remote_id = text_of_id(&created)?;
-        let link = Link { card_id: card.id, kind, remote_id, item: card.item.clone(), minutes, notes: Some(hash) };
+        let link = Link { card_id: card.id, kind, remote_id, item: card.item.clone(), notes: Some(hash) };
         self.app.db.run(link.save()).await?;
         Ok(true)
     }
 
-    fn body(&self, kind: Kind, item: &Item, minutes: i64, notes: Option<&str>) -> Result<Value> {
-        let Item { title, due, done } = item;
+    fn body(&self, kind: Kind, item: &Item, notes: Option<&str>) -> Result<Value> {
+        let Item { title, start, due, done } = item;
         let (mut body, name) = match kind {
             Kind::Event => {
-                let start: civil::DateTime = due.as_deref().unwrap_or_default().parse()?;
-                let time = |time: civil::DateTime| {
-                    let time = time.strftime("%Y-%m-%dT%H:%M:%S").to_string();
-                    // An event that had only a date must lose it.
-                    json!({ "date": null, "dateTime": time, "timeZone": self.account.time_zone })
+                let due = due.as_deref().unwrap_or_default();
+                // An event that changes between a time and whole days must lose the other one.
+                let (start, end) = if due.contains('T') {
+                    let time = |time: &str| json!({ "date": null, "dateTime": format!("{time}:00"), "timeZone": self.account.time_zone });
+                    (time(&start.clone().map_or_else(|| usual_start(due), Ok)?), time(due))
+                } else {
+                    let day = |day: &str| json!({ "date": day, "dateTime": null, "timeZone": null });
+                    // The end is the first day after the event.
+                    let end = due.parse::<civil::Date>()?.tomorrow()?.to_string();
+                    (day(start.as_deref().unwrap_or(due)), day(&end))
                 };
                 let title = if *done { format!("{DONE}{title}") } else { title.clone() };
-                let end = start.checked_add(minutes.minutes())?;
-                (json!({ "summary": title, "start": time(start), "end": time(end) }), "description")
+                (json!({ "summary": title, "start": start, "end": end }), "description")
             }
             Kind::Task => {
                 let status = if *done { "completed" } else { "needsAction" };
@@ -451,12 +464,19 @@ mod tests {
         };
         let time = |time: &str| json!({ "dateTime": format!("2027-03-01T{time}:00+03:00") });
         let timed = event(time("10:00"), time("11:15"));
-        assert_eq!(timed.item, Item { title: "Call".into(), due: Some("2027-03-01T10:00".into()), done: true });
-        assert_eq!(timed.minutes, 75);
+        let item = |title: &str, start: Option<&str>, due: &str, done| Item {
+            title: title.into(),
+            start: start.map(str::to_owned),
+            due: Some(due.into()),
+            done,
+        };
+        assert_eq!(timed.item, item("Call", Some("2027-03-01T10:00"), "2027-03-01T11:15", true));
         let day = event(json!({ "date": "2027-03-01" }), json!({ "date": "2027-03-02" }));
-        assert_eq!((day.item.due.as_deref(), day.minutes), (Some("2027-03-01"), MINUTES));
+        assert_eq!(day.item, item("Call", None, "2027-03-01", true));
+        let days = event(json!({ "date": "2027-03-01" }), json!({ "date": "2027-03-04" }));
+        assert_eq!(days.item, item("Call", Some("2027-03-01"), "2027-03-03", true));
+        assert_eq!(usual_start("2027-03-01T00:10").unwrap(), "2027-02-28T23:40");
         let task = json!({ "id": "a", "title": " Buy ", "due": "2027-03-01T00:00:00.000Z", "status": "needsAction" });
-        let expected = Item { title: "Buy".into(), due: Some("2027-03-01".into()), done: false };
-        assert_eq!(Remote::task(&task).unwrap().item, expected);
+        assert_eq!(Remote::task(&task).unwrap().item, item("Buy", None, "2027-03-01", false));
     }
 }

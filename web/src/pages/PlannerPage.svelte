@@ -2,7 +2,7 @@
   import { Button, Calendar, Heading, Text } from "@cofob2/design-system-svelte";
   import CardTile from "../components/CardTile.svelte";
   import { api } from "../lib/api";
-  import { dayTitle, dueState, firstDayOfWeek, timeText, today } from "../lib/dates";
+  import { dayTitle, dueState, firstDayOfWeek, isOn, movedStart, timeText, today } from "../lib/dates";
   import { draggable, type DragHandler } from "../lib/drag";
   import { receive, send, shift, transition } from "../lib/motion.svelte";
   import { planner } from "../lib/planner.svelte";
@@ -31,27 +31,32 @@
     else void transition(update, { kind: "month", direction: month > planner.month ? 1 : -1 });
   }
 
-  const ofDay = (day: string) => planner.cards.filter((card) => card.due!.startsWith(day));
+  const ofDay = (day: string) => planner.cards.filter((card) => isOn(card, day));
   const eventsOf = (day: string) => planner.events.filter((event) => event.start.slice(0, 10) <= day && event.last_day >= day);
   const eventTime = (start: string) => (start.includes("T") ? timeText(new Date(start)) : "All day");
   const groups = $derived([
     { id: "day", title: dayTitle(planner.day), cards: ofDay(planner.day), empty: "Nothing is due on this day." },
-    ...(planner.overdue.length > 0 ? [{ id: "overdue", title: "Overdue", cards: planner.overdue.filter((card) => !card.due!.startsWith(planner.day)), empty: "" }] : []),
+    ...(planner.overdue.length > 0 ? [{ id: "overdue", title: "Overdue", cards: planner.overdue.filter((card) => !isOn(card, planner.day)), empty: "" }] : []),
   ].filter(({ id, cards }) => id === "day" || cards.length > 0));
 
-  /** A card on another day gets this day, and keeps its time. */
+  const cardOf = (id: number) => [...planner.cards, ...planner.overdue].find((card) => card.id === id);
+
+  /** A card on another day gets this day, and keeps its time. Only Google moves events. */
   const drag: DragHandler = {
-    pick: (from) => (from.closest("button") ? null : from.closest<HTMLElement>("[data-item]")),
+    pick(from) {
+      const element = from.closest("button") ? null : from.closest<HTMLElement>("[data-item]");
+      return element && cardOf(Number(element.dataset.value))?.event_url == null ? element : null;
+    },
     start: (element) => (dragged = Number(element.dataset.item!.slice(5))),
     over: (_x, _y, below) => (target = below?.closest<HTMLElement>("[data-date]")?.dataset.date ?? null),
     end(commit) {
-      const card = [...planner.cards, ...planner.overdue].find((card) => card.id === dragged);
+      const card = dragged === null ? undefined : cardOf(dragged);
       const place = target;
       target = null;
       if (!commit || !card || !place || card.due!.startsWith(place))
         return document.querySelector<HTMLElement>(`[data-item="card-${dragged}"]:not(.ghost)`);
       const due = place + card.due!.slice(10);
-      planner.cards = [...planner.cards.filter(({ id }) => id !== card.id), { ...card, due }];
+      planner.cards = [...planner.cards.filter(({ id }) => id !== card.id), { ...card, start: movedStart(card, due), due }];
       planner.overdue = planner.overdue.filter(({ id }) => id !== card.id);
       void store.updateCard(card.id, { due });
       return document.querySelector<HTMLElement>(`[data-date="${place}"]`);

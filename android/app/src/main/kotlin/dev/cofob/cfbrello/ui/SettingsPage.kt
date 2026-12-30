@@ -39,9 +39,13 @@ import androidx.core.net.toUri
 import dev.cofob.cfbrello.BuildConfig
 import dev.cofob.cfbrello.R
 import dev.cofob.cfbrello.data.Archive
+import dev.cofob.cfbrello.data.CalendarImport
+import dev.cofob.cfbrello.data.CalendarImports
 import dev.cofob.cfbrello.data.Clock
 import dev.cofob.cfbrello.data.Connection
 import dev.cofob.cfbrello.data.Corners
+import dev.cofob.cfbrello.data.CreateCard
+import dev.cofob.cfbrello.data.CreateComment
 import dev.cofob.cfbrello.data.CreateLabel
 import dev.cofob.cfbrello.data.DeleteLabel
 import dev.cofob.cfbrello.data.Density
@@ -56,8 +60,6 @@ import dev.cofob.cfbrello.data.StartPage
 import dev.cofob.cfbrello.data.Tone
 import dev.cofob.cfbrello.data.UpdateLabel
 import dev.cofob.cfbrello.data.UploadFile
-import dev.cofob.cfbrello.data.CreateCard
-import dev.cofob.cfbrello.data.CreateComment
 import dev.cofob.cfbrello.data.json
 import dev.cofob.cfbrello.data.temporaryId
 import dev.cofob.design.CfAlert
@@ -299,13 +301,44 @@ private fun Connections() {
             Column(verticalArrangement = Arrangement.spacedBy(metrics.space2)) {
                 CfHeading("Google Calendar and Google Tasks", level = 2, size = CfHeadingSize.Sm)
                 status.error?.let { CfAlert(tone = CfTone.Warning) { Text(it) } }
-                Text(if (status.connected) "Connected. The planner shows these calendars:" else "Cards with a date go to your calendar and your tasks.")
+                Text(if (status.connected) "The planner can show your calendars, and their events can be cards on a board." else "Cards with a date go to your calendar and your tasks.")
                 status.calendars.forEach { calendar ->
                     CfSwitch(calendar.shown, { show ->
                         val shown = status.calendars.filter { if (it.id == calendar.id) show else it.shown }.map { it.id }
                         google = status.copy(calendars = status.calendars.map { if (it.id == calendar.id) it.copy(shown = show) else it })
                         model.online { it.send<_, Unit>("PATCH", "/google", mapOf("calendars" to shown)) }
                     }, calendar.name)
+                    fun choose(board: Long, label: Long) {
+                        val calendars = status.calendars.map {
+                            if (it.id == calendar.id) it.copy(boardId = board.takeIf { it != 0L }, labelId = label.takeIf { it != 0L && board != 0L }) else it
+                        }
+                        google = status.copy(calendars = calendars)
+                        val imports = calendars.mapNotNull { own -> own.boardId?.let { CalendarImport(own.id, it, own.labelId) } }
+                        model.online {
+                            it.send<_, Unit>("PATCH", "/google", CalendarImports(imports))
+                            it.post<JsonObject>("/google/sync", JsonObject(emptyMap()))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
+                        CfSelect(
+                            listOf(CfOption(0L, "No board")) + state.boards.map { CfOption(it.id, it.name) },
+                            calendar.boardId ?: 0L,
+                            { board ->
+                                if (board != 0L || calendar.boardId == null) choose(board, calendar.labelId ?: 0L)
+                                else model.ask("Remove the cards of ${calendar.name}?", "The open cards of this calendar go to the archive. The events stay in Google.", "Remove") { choose(0L, 0L) }
+                            },
+                            Modifier.weight(1f),
+                            label = "Cards on a board",
+                        )
+                        CfSelect(
+                            listOf(CfOption(0L, "No label")) + state.labels.map { CfOption(it.id, it.name) },
+                            calendar.labelId ?: 0L,
+                            { choose(calendar.boardId ?: 0L, it) },
+                            Modifier.weight(1f),
+                            label = "Label",
+                            enabled = calendar.boardId != null,
+                        )
+                    }
                 }
                 // Google sends its answer to the browser, which has its own session.
                 CfButton({

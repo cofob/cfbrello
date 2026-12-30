@@ -1,8 +1,11 @@
 //! Google Calendar and Google Tasks. Cards with a time are events in their own calendar, cards with only a date are
-//! tasks, and the planner shows the events of the other calendars.
+//! tasks. Events of the other calendars are in the planner, and those of some calendars become cards.
 
 mod client;
+mod import;
 mod sync;
+
+use std::collections::HashSet;
 
 use axum::{
     Json, Router,
@@ -17,11 +20,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    app::App,
+    app::{App, OWNER},
     auth,
     db::{json_text, sql},
     error::{Result, bad},
     secret,
+    store::{ImportedCalendar, ImportedEvent},
 };
 use client::{Client, Service, config, post_form, tokens};
 pub use sync::{Progress, sync};
@@ -42,7 +46,7 @@ pub fn router() -> Router<App> {
     Router::new()
         .route("/auth/google", get(connect))
         .route("/auth/google/callback", get(callback))
-        .route("/api/google", get(status).patch(show_calendars).delete(disconnect))
+        .route("/api/google", get(status).patch(choose_calendars).delete(disconnect))
         .route("/api/google/sync", post(sync_now))
         .route("/api/google/events", get(events))
 }
@@ -156,6 +160,14 @@ async fn save_account(app: &App, code: &str) -> Result<()> {
                 "DELETE FROM google_link WHERE NOT EXISTS (SELECT 1 FROM google_account WHERE calendar_id = ?)",
                 calendar_id
             ),
+            sql!(
+                "DELETE FROM google_import WHERE NOT EXISTS (SELECT 1 FROM google_account WHERE calendar_id = ?)",
+                calendar_id
+            ),
+            sql!(
+                "DELETE FROM google_calendar WHERE NOT EXISTS (SELECT 1 FROM google_account WHERE calendar_id = ?)",
+                calendar_id
+            ),
             sql!("DELETE FROM google_account WHERE calendar_id <> ?", calendar_id),
             sql!(
                 "INSERT INTO google_account (id, refresh_token, origin, calendar_id, time_zone, calendars)
@@ -231,6 +243,10 @@ struct ShownCalendar {
     id: String,
     name: String,
     shown: bool,
+    /// The board on which the events become cards.
+    board_id: Option<i64>,
+    /// The label of these cards.
+    label_id: Option<i64>,
 }
 
 async fn status(State(app): State<App>) -> Result<Json<Status>> {
@@ -244,14 +260,20 @@ async fn status(State(app): State<App>) -> Result<Json<Status>> {
         return Ok(Json(status));
     }
     let found = async { calendars(&account.client(&app).await?).await }.await;
+    let imported = app.store().imported_calendars().await?;
     match found {
         Ok(found) => {
             let others = found.into_iter().filter(|calendar| calendar.id != account.calendar_id);
             status.calendars = others
-                .map(|calendar| ShownCalendar {
-                    shown: account.calendars.contains(&calendar.id),
-                    name: calendar.summary_override.unwrap_or(calendar.summary),
-                    id: calendar.id,
+                .map(|calendar| {
+                    let import = imported.iter().find(|import| import.id == calendar.id);
+                    ShownCalendar {
+                        shown: account.calendars.contains(&calendar.id),
+                        name: calendar.summary_override.unwrap_or(calendar.summary),
+                        board_id: import.map(|import| import.board_id),
+                        label_id: import.and_then(|import| import.label_id),
+                        id: calendar.id,
+                    }
                 })
                 .collect();
         }
@@ -262,12 +284,23 @@ async fn status(State(app): State<App>) -> Result<Json<Status>> {
 }
 
 #[derive(Deserialize)]
-struct Shown {
-    calendars: Vec<String>,
+struct Choice {
+    /// All calendars of the planner.
+    calendars: Option<Vec<String>>,
+    /// All calendars whose events become cards.
+    imports: Option<Vec<ImportedCalendar>>,
 }
 
-async fn show_calendars(State(app): State<App>, Json(shown): Json<Shown>) -> Result<StatusCode> {
-    app.db.run(sql!("UPDATE google_account SET calendars = ?", json!(shown.calendars).to_string())).await?;
+async fn choose_calendars(State(app): State<App>, Json(choice): Json<Choice>) -> Result<StatusCode> {
+    if let Some(calendars) = choice.calendars {
+        app.db.run(sql!("UPDATE google_account SET calendars = ?", json!(calendars).to_string())).await?;
+    }
+    if let Some(imports) = choice.imports {
+        if Account::load(&app).await?.is_some_and(|account| imports.iter().any(|own| own.id == account.calendar_id)) {
+            return bad("The cards of this calendar are already here");
+        }
+        app.mutate(OWNER, async |store| store.import_calendars(&imports).await).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -303,7 +336,7 @@ struct Event {
     url: String,
 }
 
-/// The events of the calendars that the owner chose. They are not in the database.
+/// The events of the calendars that the owner chose, without those that are cards.
 async fn events(State(app): State<App>, Query(range): Query<Range>) -> Result<Json<Vec<Event>>> {
     let Some(account) = Account::load(&app).await?.filter(|account| !account.refresh_token.is_empty()) else {
         return Ok(Json(Vec::new()));
@@ -322,7 +355,10 @@ async fn events(State(app): State<App>, Query(range): Query<Range>) -> Result<Js
         ("timeMin", &from),
         ("timeMax", &to),
         ("timeZone", &account.time_zone),
-        ("fields", "items(id,summary,start,end,htmlLink,eventType,attendees(self,responseStatus))"),
+        (
+            "fields",
+            "items(id,summary,start,end,htmlLink,eventType,recurringEventId,originalStartTime,attendees(self,responseStatus))",
+        ),
     ];
     let requests = account.calendars.iter().map(async |calendar| {
         let answer = client.get(Service::Calendar, &["calendars", calendar, "events"], &query).await?;
@@ -330,26 +366,36 @@ async fn events(State(app): State<App>, Query(range): Query<Range>) -> Result<Js
         if answer.is_gone() { Ok(Value::Null) } else { answer.good() }
     });
     let answers = try_join_all(requests).await?;
-    let items = answers.iter().filter_map(|answer| answer["items"].as_array()).flatten();
-    let mut events: Vec<_> = items.filter_map(event).collect();
+    let cards: HashSet<_> = app.store().imported_events().await?.into_iter().collect();
+    let mut events = Vec::new();
+    for (calendar, answer) in account.calendars.iter().zip(&answers) {
+        let items = answer["items"].as_array().into_iter().flatten();
+        let others = items.filter(|item| {
+            let (event_id, occurrence) = import::key(item);
+            !cards.contains(&ImportedEvent { calendar_id: calendar.clone(), event_id, occurrence })
+        });
+        events.extend(others.filter_map(event));
+    }
     events.sort_by(|a, b| a.start.cmp(&b.start));
     Ok(Json(events))
 }
 
-/// Leaves out invitations that the owner declined, and places of work.
-fn event(item: &Value) -> Option<Event> {
+/// Invitations that the owner declined, and places of work.
+fn is_hidden(item: &Value) -> bool {
     let declined = |person: &Value| person["self"] == true && person["responseStatus"] == "declined";
-    if item["eventType"] == "workingLocation"
-        || item["attendees"].as_array().is_some_and(|all| all.iter().any(declined))
-    {
+    item["eventType"] == "workingLocation" || item["attendees"].as_array().is_some_and(|all| all.iter().any(declined))
+}
+
+fn event(item: &Value) -> Option<Event> {
+    if is_hidden(item) {
         return None;
     }
     let start = moment(&item["start"])?;
     let first_day: civil::Date = start.get(..10)?.parse().ok()?;
-    let end = moment(&item["end"])?;
-    // The end is the first moment after the event.
+    let (_, end) = period(item)?;
     let last_day = match end.len() {
-        10 => end.parse::<civil::Date>().ok()?.yesterday().ok()?,
+        10 => end.parse().ok()?,
+        // The end is the first moment after the event.
         _ => end.parse::<civil::DateTime>().ok()?.checked_sub(1.second()).ok()?.date(),
     };
     Some(Event {
@@ -357,8 +403,25 @@ fn event(item: &Value) -> Option<Event> {
         title: item["summary"].as_str().unwrap_or("Busy").to_owned(),
         start,
         last_day: last_day.max(first_day),
-        url: item["htmlLink"].as_str().filter(|url| url.starts_with("https://")).unwrap_or_default().to_owned(),
+        url: link(item),
     })
+}
+
+/// The address of an event.
+fn link(item: &Value) -> String {
+    item["htmlLink"].as_str().filter(|url| url.starts_with("https://")).unwrap_or_default().to_owned()
+}
+
+/// The start and the due date for the card of an event. A whole day has no start, and whole days end with the last one.
+fn period(item: &Value) -> Option<(Option<String>, String)> {
+    let start = moment(&item["start"])?;
+    let end = moment(&item["end"])?;
+    if start.len() != 10 {
+        // An event cannot end before its start, but the clock can go back during it.
+        return Some((Some(start.clone()), end.max(start)));
+    }
+    let last = end.parse::<civil::Date>().ok()?.yesterday().ok()?.to_string().max(start.clone());
+    Some((Some(start).filter(|start| *start != last), last))
 }
 
 /// A local date, or a local date with minutes. Google calculates the local time, because the requests have the zone.

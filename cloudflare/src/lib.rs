@@ -41,13 +41,16 @@ async fn sync_google(app: App) {
     }
 }
 
-/// Archives old cards, deletes old rows and files, and looks for changes in Google.
+/// Archives old cards, sorts cards by date, deletes old rows and files, and looks for changes in Google.
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _context: ScheduleContext) {
     let result = match open(env, "https://localhost") {
         Ok(app) => {
             if let Err(error) = app.archive_expired().await {
                 console_error!("archiving of old cards failed: {error:?}");
+            }
+            if let Err(error) = app.sort_by_date().await {
+                console_error!("sorting of cards by date failed: {error:?}");
             }
             sync_google(app.clone()).await;
             app.clean_up().await.map_err(|error| format!("{error:?}"))

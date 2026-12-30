@@ -133,16 +133,17 @@ fun DoneText(text: String, done: Boolean, modifier: Modifier = Modifier, style: 
 }
 
 @Composable
-fun DueBadge(due: Due, done: Boolean, modifier: Modifier = Modifier) {
+fun DueBadge(card: Card, modifier: Modifier = Modifier) {
+    val due = Due.parse(card.due) ?: return
     val colors = CofobTheme.colors
-    val (surface, color) = when (due.state(done)) {
+    val (surface, color) = when (due.state(card.done)) {
         DueState.Done -> null to colors.success
         DueState.Overdue -> colors.dangerSurface to colors.danger
         DueState.Today -> colors.warningSurface to colors.warning
         DueState.Later -> null to colors.textMuted
     }
     val shape = if (surface == null) Modifier else Modifier.background(surface, RoundedCornerShape(CofobTheme.metrics.radiusSm)).padding(horizontal = 4.dp)
-    Fact(R.drawable.ic_calendar_clock, LocalDates.current.due(due), color, modifier.then(shape))
+    Fact(if (card.repeats) R.drawable.ic_repeat else R.drawable.ic_calendar_clock, LocalDates.current.period(Due.parse(card.start), due), color, modifier.then(shape))
 }
 
 @Composable
@@ -179,7 +180,7 @@ private fun CardFacts(card: Card) {
     val items = card.checklists.flatMap { it.items }
     if (due == null && card.description.isEmpty() && items.isEmpty() && card.discussion.isEmpty() && card.files.isEmpty()) return
     FlowRow(horizontalArrangement = Arrangement.spacedBy(metrics.space3), verticalArrangement = Arrangement.spacedBy(metrics.space1)) {
-        if (due != null) DueBadge(due, card.done)
+        if (due != null) DueBadge(card)
         if (card.description.isNotEmpty()) Fact(R.drawable.ic_text_align_start, null, modifier = Modifier.semantics { contentDescription = "Has a description" })
         if (items.isNotEmpty()) {
             val done = items.count { it.done }

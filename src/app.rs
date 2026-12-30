@@ -177,6 +177,14 @@ impl App {
         self.mutate(AUTO, async |store| store.archive_expired().await).await
     }
 
+    /// Moves cards whose day came closer to the lists for these days.
+    pub async fn sort_by_date(&self) -> Result<()> {
+        if !self.store().has_closer_cards().await? {
+            return Ok(());
+        }
+        self.mutate(AUTO, async |store| store.sort_by_date().await).await
+    }
+
     /// Deletes blobs that nothing uses, and rows that are too old.
     pub async fn clean_up(&self) -> Result<()> {
         #[derive(Deserialize)]

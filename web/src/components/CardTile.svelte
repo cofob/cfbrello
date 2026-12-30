@@ -1,6 +1,6 @@
 <script lang="ts">
   import { boardKeyShortcuts } from "@cofob2/design-system-css";
-  import { CalendarClock, ListChecks, MessageSquare, Paperclip, TextAlignStart } from "@lucide/svelte";
+  import { ListChecks, MessageSquare, Paperclip, TextAlignStart } from "@lucide/svelte";
   import { cardUrl } from "../lib/router.svelte";
   import type { Card } from "../lib/types";
   import DoneButton from "./DoneButton.svelte";
@@ -22,7 +22,7 @@
   </div>
   {#if card.due || card.has_description || card.checklist_total || card.comments || card.attachments}
     <div class="tile__facts">
-      {#if card.due}<DueBadge due={card.due} done={card.done} icon={CalendarClock} />{/if}
+      {#if card.due}<DueBadge {card} />{/if}
       {#if card.has_description}<span title="Description"><TextAlignStart aria-label="Has a description" /></span>{/if}
       {#if card.checklist_total}
         <span title="Checklist" data-complete={card.checklist_done === card.checklist_total || undefined}>

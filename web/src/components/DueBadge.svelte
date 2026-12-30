@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { CalendarClock } from "@lucide/svelte";
-  import { dueState, dueText } from "../lib/dates";
+  import { CalendarClock, Repeat } from "@lucide/svelte";
+  import { dueState, periodText } from "../lib/dates";
+  import type { Card } from "../lib/types";
 
-  let { due, done, icon: Icon = CalendarClock }: { due: string; done: boolean; icon?: typeof CalendarClock } = $props();
+  let { card }: { card: Pick<Card, "start" | "due" | "done" | "repeats"> } = $props();
 
-  const state = $derived(dueState(due, done));
+  const state = $derived(dueState(card.due!, card.done));
+  const Icon = $derived(card.repeats ? Repeat : CalendarClock);
   const names = { done: "Done", overdue: "Overdue", today: "Due today", later: "Due" };
 </script>
 
 <span class="due" data-state={state} title={names[state]}>
-  <Icon aria-hidden="true" /><span class="cf-visually-hidden">{names[state]}:</span>{dueText(due)}
+  <Icon aria-hidden="true" /><span class="cf-visually-hidden">{names[state]}:</span>{periodText(card)}
 </span>

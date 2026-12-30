@@ -383,6 +383,7 @@ class ScreensTest {
         rule.onNodeWithText("Automations").performClick()
         rule.onNodeWithText("Archive cards automatically").performClick()
         rule.onNodeWithText("Days in this list").assertExists()
+        rule.onNodeWithText("Take cards by their date").assertExists()
         picture("list-rules")
         rule.onNodeWithText("Save").performClick()
         rule.waitForIdle()

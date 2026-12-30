@@ -19,10 +19,11 @@
       <li>It creates the calendar "cfbrello" and keeps cards with a time there as events.</li>
       <li>It keeps cards with a date as tasks in Google Tasks, and adds new tasks to the board as cards.</li>
       <li>It reads the list of calendars and their events to show them in the planner. It does not store these events.</li>
+      <li>If the owner chooses a board for a calendar, it stores the next events of this calendar as cards: their titles, times, places, descriptions, and links.</li>
     </ul>
-    <p>The database of this installation contains the cards, the connection between cards and their events or tasks, the IDs of the calendars, and a token for the access to Google.</p>
+    <p>The database of this installation contains the cards, the connection between cards and their events or tasks, the IDs of the calendars and their boards, and a token for the access to Google.</p>
     <h2>Who gets the data</h2>
-    <p>cfbrello does not sell data, does not show advertisements, and does not use data to train AI models. Only the hosting provider of this installation processes the data. If the owner connects an assistant over MCP, it can read the cards, also those that came from Google Tasks or from the calendar "cfbrello". It cannot read the other calendars.</p>
+    <p>cfbrello does not sell data, does not show advertisements, and does not use data to train AI models. Only the hosting provider of this installation processes the data. If the owner connects an assistant over MCP, it can read the cards, also those that came from Google Tasks, from the calendar "cfbrello", or from a calendar with a board. It cannot read the other calendars.</p>
     <p>The use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
     <h2>The app for Android</h2>
     <p>The app keeps a copy of the boards, changes that are not sent yet, and a token for this installation on the phone. The token is encrypted, and backups do not contain this data. The app sends data only to this installation, without analytics or crash reports. When you remove the app, its data on the phone is deleted.</p>

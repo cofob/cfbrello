@@ -97,9 +97,12 @@ private fun AppState.updateList(op: UpdateList): AppState {
                     collectsDone = patch.collectsDone ?: old.collectsDone,
                     archiveAfterDays = if (patch.archiveAfterDays == null) old.archiveAfterDays else patch.archiveAfterDays.takeIf { it != 0 },
                     sortCards = patch.sortCards ?: old.sortCards,
+                    takesDue = patch.takesDue ?: old.takesDue,
                 )
                 // Only one list of a board collects the done cards.
                 patch.collectsDone == true && old.boardId == list.boardId -> old.copy(collectsDone = false)
+                // Only one list of a board takes the same days.
+                patch.takesDue == old.takesDue && old.boardId == list.boardId -> old.copy(takesDue = Takes.None)
                 else -> old
             }
         },
@@ -140,6 +143,7 @@ private fun AppState.updateCard(op: UpdateCard): AppState {
         title = patch.title?.trim() ?: old.title,
         description = patch.description ?: old.description,
         due = if (patch.due == null) old.due else patch.due.ifEmpty { null },
+        start = if (patch.start == null) old.start else patch.start.ifEmpty { null },
         done = patch.done ?: old.done,
         labels = patch.labelIds?.let { ids -> labels.filter { it.id in ids } } ?: old.labels,
         cover = if (patch.cover == null) old.cover else patch.cover.takeIf { it != 0L },

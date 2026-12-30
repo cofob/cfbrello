@@ -9,6 +9,7 @@ mod attachments;
 mod boards;
 mod cards;
 mod checklists;
+mod dates;
 mod google;
 mod mentions;
 mod model;
@@ -25,6 +26,7 @@ use serde_json::{Value, json};
 
 pub use activity::Updates;
 pub use attachments::NewBlob;
+pub use dates::Clock;
 pub use google::*;
 pub use model::*;
 pub use sync::Snapshot;

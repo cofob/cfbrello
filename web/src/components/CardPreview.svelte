@@ -107,7 +107,7 @@
     <strong data-done={card.done || undefined}>{card.title}</strong>
     {#if card.due || card.checklist_total}
       <div class="tile__facts">
-        {#if card.due}<DueBadge due={card.due} done={card.done} />{/if}
+        {#if card.due}<DueBadge {card} />{/if}
         {#if card.checklist_total}
           <span title="Checklist" data-complete={card.checklist_done === card.checklist_total || undefined}>
             <ListChecks aria-label="Checklist" />{card.checklist_done}/{card.checklist_total}

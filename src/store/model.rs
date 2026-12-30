@@ -27,6 +27,10 @@ text_enum!(
     /// without a due date come last.
     Sort { Manual, Oldest, Newest, Due }
 );
+text_enum!(
+    /// Which dated cards of the board a list takes: until today, until the end of this week, or all later ones.
+    Takes { None, Today, Week, Later }
+);
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Board {
@@ -49,7 +53,7 @@ pub struct Board {
     pub dim: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct List {
     pub id: i64,
     /// Null for the Inbox.
@@ -71,6 +75,8 @@ pub struct List {
     /// A card goes to the archive when it is in the list for this number of days.
     pub archive_after_days: Option<i64>,
     pub sort_cards: Sort,
+    /// Open cards with a date move between the lists of the board that have this rule.
+    pub takes_due: Takes,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -100,7 +106,9 @@ pub struct Card {
     pub id: i64,
     pub list_id: i64,
     pub title: String,
-    /// Local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`.
+    /// When the work starts, in the format of `due`. Null if the card has only a deadline.
+    pub start: Option<String>,
+    /// The deadline: local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`.
     pub due: Option<String>,
     #[serde(deserialize_with = "flag")]
     pub done: bool,
@@ -119,6 +127,11 @@ pub struct Card {
     pub attachments: i64,
     /// ID of the image attachment that the board shows on the card.
     pub cover: Option<i64>,
+    /// The event in Google Calendar that the card shows. Its title and dates change only there.
+    pub event_url: Option<String>,
+    /// The event repeats. When the card is done, it gets the dates of the next one.
+    #[serde(deserialize_with = "flag")]
+    pub repeats: bool,
 }
 
 /// A card with the names of its list and board.
@@ -346,6 +359,9 @@ pub struct ListPatch {
     /// Automation: the list keeps its cards in this order. In a sorted list, the place of a moved card has no effect.
     /// The Inbox can also have it.
     pub sort_cards: Option<Sort>,
+    /// Automation: open cards with a date move between the lists of the board that have this rule. A new date puts a
+    /// card into the right list, and later the card only moves to a more urgent one. `none` removes the rule.
+    pub takes_due: Option<Takes>,
 }
 
 /// Fields to change. Fields that are left out stay as they are.
@@ -354,8 +370,11 @@ pub struct CardPatch {
     pub title: Option<String>,
     /// Markdown.
     pub description: Option<String>,
-    /// Local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`. An empty string removes the due date.
+    /// The deadline: local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`. An empty string removes it.
+    /// The start moves with it.
     pub due: Option<String>,
+    /// When the work starts, in the format of `due` and not after it. An empty string removes it.
+    pub start: Option<String>,
     pub done: Option<bool>,
     pub archived: Option<bool>,
     /// All labels of the card. An empty list removes them.
@@ -380,7 +399,9 @@ pub struct NewCard {
 pub struct NewCardFields {
     /// Markdown.
     pub description: Option<String>,
-    /// Local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`.
+    /// The deadline: local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`.
     pub due: Option<String>,
+    /// When the work starts, in the format of `due` and not after it.
+    pub start: Option<String>,
     pub label_ids: Option<Vec<i64>>,
 }

@@ -52,6 +52,36 @@ export function dueText(due: string): string {
   return clock ? `${text}, ${timeText(value)}` : text;
 }
 
+interface Period {
+  start: string | null;
+  due: string | null;
+}
+
+/** "Today, 10:00–12:00", or only the due date without a start. */
+export function periodText({ start, due }: Period): string {
+  if (!start || !due) return due ? dueText(due) : "";
+  if (start.includes("T") && start.slice(0, 10) === due.slice(0, 10)) return `${dueText(start)}–${timeText(new Date(due))}`;
+  return `${dueText(start)} – ${dueText(due)}`;
+}
+
+/** Whether a card has a part of its period on this day. */
+export const isOn = ({ start, due }: Period, day: string) => due !== null && (start ?? due).slice(0, 10) <= day && due.slice(0, 10) >= day;
+
+// Local times without a zone, so that a change of the clock does not change the length.
+const minutes = (value: string) => Date.parse(`${value.slice(0, 10)}T${value.slice(11) || "00:00"}Z`) / 60_000;
+
+export function addMinutes(value: string, count: number): string {
+  return new Date((minutes(value) + count) * 60_000).toISOString().slice(0, 16);
+}
+
+/** The start moves with the due date, as on the server. */
+export function movedStart({ start, due: old }: Period, due: string): string | null {
+  if (!start || !old || !due || (due.includes("T") && !old.includes("T"))) return null;
+  if (due.includes("T")) return addMinutes(due, minutes(start) - minutes(old));
+  const day = addMinutes(due, minutes(start.slice(0, 10)) - minutes(old.slice(0, 10))).slice(0, 10);
+  return day === due ? null : day;
+}
+
 export type DueState = "done" | "overdue" | "today" | "later";
 
 export function dueState(due: string, done: boolean): DueState {

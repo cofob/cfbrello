@@ -149,6 +149,9 @@ pub async fn clean_up(app: App) {
         if let Err(error) = app.archive_expired().await {
             tracing::warn!("archiving of old cards failed: {error:?}");
         }
+        if let Err(error) = app.sort_by_date().await {
+            tracing::warn!("sorting of cards by date failed: {error:?}");
+        }
         if let Err(error) = app.clean_up().await {
             tracing::warn!("clean-up failed: {error:?}");
         }

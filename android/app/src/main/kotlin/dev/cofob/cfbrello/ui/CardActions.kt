@@ -5,6 +5,7 @@ import dev.cofob.cfbrello.data.AppState
 import dev.cofob.cfbrello.data.Card
 import dev.cofob.cfbrello.data.CardPatch
 import dev.cofob.cfbrello.data.MoveCard
+import dev.cofob.cfbrello.withDue
 import dev.cofob.design.CfMenuEntry
 import dev.cofob.design.CfMenuGroup
 import dev.cofob.design.CfMenuItem
@@ -34,6 +35,8 @@ fun cardMenu(state: AppState, card: Card): List<CfMenuEntry> {
                 CfMenuItem(
                     "due",
                     "Due date",
+                    // Only Google changes the dates of an event.
+                    enabled = card.eventUrl == null,
                     submenu = listOf(
                         CfMenuItem("due:0", "Today"),
                         CfMenuItem("due:1", "Tomorrow"),
@@ -69,8 +72,8 @@ fun cardAction(model: AppModel, card: Card, action: String) {
         }
         "due" -> {
             // Another day keeps the time.
-            val due = value.toLongOrNull()?.let { Due(LocalDate.now().plusDays(it), Due.parse(card.due)?.time).toString() }
-            model.update(card, CardPatch(due = due.orEmpty()))
+            val due = value.toLongOrNull()?.let { Due(LocalDate.now().plusDays(it), Due.parse(card.due)?.time) }
+            model.update(card, card.withDue(due))
         }
     }
 }

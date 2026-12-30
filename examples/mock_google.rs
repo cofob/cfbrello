@@ -40,6 +40,8 @@ pub struct Data {
     pub oldest_token: u64,
     /// The next new task is stored, but the answer is an error.
     pub lose_next_answer: bool,
+    /// The events of this calendar are not available.
+    pub broken_calendar: Option<String>,
     clock: u64,
 }
 
@@ -210,6 +212,9 @@ async fn list_events(
     if !data.calendars.contains_key(&calendar) {
         return refuse(404, "Not Found");
     }
+    if data.broken_calendar.as_deref() == Some(calendar.as_str()) {
+        return refuse(500, "Backend Error");
+    }
     assert_eq!(query["timeZone"], ZONE);
     let after: Option<u64> = query.get("syncToken").map(|token| token.parse().unwrap());
     if after.is_some_and(|after| after < data.oldest_token) {
@@ -223,8 +228,16 @@ async fn list_events(
         None => event["status"] != "cancelled",
     });
     let mut found: Vec<_> = found.map(|(_, event)| with_offset(event.clone())).collect();
-    if query.contains_key("timeMin") {
-        return Ok(Json(json!({ "items": found })));
+    if let (Some(from), Some(to)) = (query.get("timeMin"), query.get("timeMax")) {
+        assert_eq!((query["singleEvents"].as_str(), query["orderBy"].as_str()), ("true", "startTime"));
+        found.retain(|event| {
+            instant(&event["end"]) > from.parse().unwrap() && instant(&event["start"]) < to.parse().unwrap()
+        });
+        found.sort_by_key(|event| instant(&event["start"]));
+        // The planner reads only one page.
+        if query.contains_key("fields") {
+            return Ok(Json(json!({ "items": found })));
+        }
     }
     let start: usize = query.get("pageToken").map_or(0, |page| page.parse().unwrap());
     let rest = found.split_off(start.min(found.len()));
@@ -235,6 +248,11 @@ async fn list_events(
         answer["nextSyncToken"] = data.clock.to_string().into();
     }
     Ok(Json(answer))
+}
+
+fn instant(moment: &Value) -> jiff::Timestamp {
+    let date = moment["date"].as_str().map(|date| format!("{date}T00:00:00{OFFSET}"));
+    date.as_deref().or(moment["dateTime"].as_str()).expect("an event has times").parse().unwrap()
 }
 
 fn check_event(event: &Value) -> Result<(), (StatusCode, Json<Value>)> {
