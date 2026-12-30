@@ -1,0 +1,111 @@
+package dev.cofob.cfbrello.ui
+
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import dev.cofob.cfbrello.App
+import dev.cofob.cfbrello.Dates
+import dev.cofob.cfbrello.data.Api
+import dev.cofob.cfbrello.data.ApiException
+import dev.cofob.cfbrello.data.AppState
+import dev.cofob.cfbrello.data.Board
+import dev.cofob.cfbrello.data.BoardPatch
+import dev.cofob.cfbrello.data.Card
+import dev.cofob.cfbrello.data.CardPatch
+import dev.cofob.cfbrello.data.Data
+import dev.cofob.cfbrello.data.Op
+import dev.cofob.cfbrello.data.UpdateBoard
+import dev.cofob.cfbrello.data.UpdateCard
+import dev.cofob.design.CfConfirmState
+import dev.cofob.design.CfTone
+import dev.cofob.design.CfToastAction
+import dev.cofob.design.CfToastState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+/** The order is the one of the navigation. */
+enum class Page { Inbox, Boards, Planner, Settings }
+
+/** Text that another app shared, or an empty new card. */
+data class Draft(val title: String = "", val description: String = "")
+
+/** What the screen shows. The open card is next to or above each page. */
+@Stable
+class Nav(page: Page = Page.Boards, board: Long? = null, card: Long? = null) {
+    var page by mutableStateOf(page)
+    var board by mutableStateOf(board)
+    var card by mutableStateOf(card)
+    var search by mutableStateOf(false)
+    var draft by mutableStateOf<Draft?>(null)
+
+    companion object {
+        val Saver = listSaver<Nav, Long>(
+            { listOf(it.page.ordinal.toLong(), it.board ?: 0, it.card ?: 0) },
+            { (page, board, card) -> Nav(Page.entries[page.toInt()], board.takeIf { it != 0L }, card.takeIf { it != 0L }) },
+        )
+    }
+}
+
+/** What all screens use. */
+@Stable
+class AppModel(val app: App, val nav: Nav, val toasts: CfToastState, val confirm: CfConfirmState, val scope: CoroutineScope) {
+    val repository get() = app.repository
+    val api: Api? get() = app.session.api()
+
+    /** The places of tiles, so that a page can grow out of its tile. */
+    private val places = mutableMapOf<String, LayoutCoordinates>()
+
+    fun place(key: String, coordinates: LayoutCoordinates) {
+        places[key] = coordinates
+    }
+
+    fun boundsOf(key: String): Rect? = places[key]?.takeIf { it.isAttached }?.boundsInWindow()?.takeIf { it.width > 0 && it.height > 0 }
+
+    fun perform(op: Op) = repository.perform(op)
+
+    fun update(card: Card, patch: CardPatch) =
+        perform(UpdateCard(card.id, patch, oldDescription = card.description.takeIf { patch.description != null }))
+
+    fun update(board: Board, patch: BoardPatch) = perform(UpdateBoard(board.id, patch))
+
+    fun archive(card: Card) {
+        update(card, CardPatch(archived = true))
+        if (nav.card == card.id) nav.card = null
+        toasts.show("Card archived", card.title, action = CfToastAction("Undo") { restore(card) })
+    }
+
+    fun restore(card: Card) = perform(UpdateCard(card.id, CardPatch(archived = false), restored = card))
+
+    fun archive(board: Board) {
+        update(board, BoardPatch(archived = true))
+        if (nav.board == board.id) nav.board = null
+        toasts.show("Board archived", board.name, action = CfToastAction("Undo") { update(board, BoardPatch(archived = false)) })
+    }
+
+    /** Runs a request that works only with a connection, and shows its error. */
+    fun online(request: suspend (Api) -> Unit) {
+        scope.launch {
+            try {
+                request(api ?: return@launch)
+            } catch (error: ApiException) {
+                toasts.show(error.message.orEmpty(), tone = CfTone.Danger)
+            }
+        }
+    }
+
+    fun ask(title: String, description: String? = null, confirm: String, action: () -> Unit) {
+        scope.launch { if (this@AppModel.confirm.ask(title, description, CfTone.Danger, confirm)) action() }
+    }
+}
+
+val LocalModel = staticCompositionLocalOf<AppModel> { error("No model") }
+val LocalData = compositionLocalOf { Data() }
+val LocalState = compositionLocalOf { AppState() }
+val LocalDates = compositionLocalOf<Dates> { error("No dates") }

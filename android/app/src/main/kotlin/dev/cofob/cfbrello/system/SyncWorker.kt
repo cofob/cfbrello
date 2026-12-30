@@ -1,0 +1,43 @@
+package dev.cofob.cfbrello.system
+
+import android.content.Context
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import dev.cofob.cfbrello.app
+import dev.cofob.cfbrello.data.SyncResult
+import java.util.concurrent.TimeUnit
+
+/** Synchronizes while the app is not on the screen. */
+class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = when (applicationContext.app.synchronize()) {
+        SyncResult.Offline -> Result.retry()
+        else -> Result.success()
+    }
+
+    companion object {
+        private val online = Constraints(NetworkType.CONNECTED)
+
+        /** Changes of other devices and of agents. */
+        fun schedule(context: Context) {
+            val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES).setConstraints(online).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, request)
+        }
+
+        /** Sends the queue when there is a connection. */
+        fun runSoon(context: Context) {
+            val request = OneTimeWorkRequestBuilder<SyncWorker>()
+                .setConstraints(online)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork("send", ExistingWorkPolicy.REPLACE, request)
+        }
+    }
+}

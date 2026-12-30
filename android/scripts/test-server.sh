@@ -4,12 +4,13 @@
 # Without a command, the server runs until Ctrl+C. The ports are 8080 and 9000, for `adb reverse`.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-command -v cargo > /dev/null && cargo build --quiet --bin cfbrello --example mock_oidc
+if command -v cargo > /dev/null; then cargo build --quiet --bin cfbrello --example mock_oidc; fi
+bin=${CFBRELLO_BIN:-target/debug}
 data=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$data"' EXIT
 url=http://localhost:${PORT:-8080}
-target/debug/examples/mock_oidc > /dev/null &
-target/debug/cfbrello --public-url "$url" --listen "127.0.0.1:${PORT:-8080}" --data-dir "$data" \
+"$bin"/examples/mock_oidc > /dev/null &
+"$bin"/cfbrello --public-url "$url" --listen "127.0.0.1:${PORT:-8080}" --data-dir "$data" \
   --oidc-issuer http://127.0.0.1:9000 --owner-sub owner > "$data/log" 2>&1 &
 curl -fsS --retry 40 --retry-delay 0 --retry-all-errors --retry-max-time 20 -o /dev/null "$url/healthz" 2> /dev/null
 

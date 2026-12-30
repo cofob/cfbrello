@@ -49,7 +49,12 @@ android {
     }
     testOptions.unitTests {
         isIncludeAndroidResources = true
-        all { test -> test.systemProperty("screenshots", providers.gradleProperty("screenshots").getOrElse("")) }
+        // -Pscreenshots=<folder> stores pictures of the screens there.
+        val folder = providers.gradleProperty("screenshots").getOrElse("")
+        all { test ->
+            test.systemProperty("screenshots", folder)
+            test.systemProperty("roborazzi.test.record", folder.isNotEmpty())
+        }
     }
     packaging.resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
 }
