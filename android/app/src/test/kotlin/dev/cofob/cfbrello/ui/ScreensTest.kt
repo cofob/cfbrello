@@ -3,6 +3,8 @@ package dev.cofob.cfbrello.ui
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -11,7 +13,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import dev.cofob.cfbrello.App
@@ -213,6 +218,39 @@ class ScreensTest {
         picture("dark-board")
         rule.onNodeWithText("Buy a tent for two people").performClick()
         picture("dark-card")
+    }
+
+    @Test
+    @Config(qualifiers = "w932dp-h704dp-420dpi")
+    fun theInboxMakesSpaceForItsCard() {
+        show()
+        rule.onNodeWithText("Summer trip").performClick()
+        rule.waitForIdle()
+        fun edge() = rule.onNodeWithText("To do").getUnclippedBoundsInRoot().left.value
+        fun TouchInjectionScope.at(text: String) =
+            rule.onNodeWithText(text).getUnclippedBoundsInRoot().let { Offset(it.left.toPx() + 20, it.top.toPx() + 10) }
+        val before = edge()
+        val root = rule.onRoot()
+        val inbox = rule.onNodeWithText("Read about the weather").getUnclippedBoundsInRoot()
+        root.performTouchInput {
+            down(at("Renew the passport"))
+            advanceEventTime(400)
+            moveTo(at("Renew the passport"))
+        }
+        assertEquals(before, edge(), 1f)
+        root.performTouchInput { moveTo(at("Print the map")) }
+        rule.waitForIdle()
+        assertTrue("$before ${edge()}", edge() < before - 100)
+        picture("inner-drag-from-inbox")
+        // Back at the Inbox, it has its full width again.
+        root.performTouchInput { moveTo(Offset(110.dp.toPx(), inbox.top.toPx())) }
+        rule.waitForIdle()
+        assertEquals(before, edge(), 1f)
+        root.performTouchInput { moveTo(at("Print the map")) }
+        rule.waitForIdle()
+        root.performTouchInput { cancel() }
+        rule.waitForIdle()
+        assertEquals(before, edge(), 1f)
     }
 
     @Test

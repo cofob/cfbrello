@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -45,7 +46,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -96,6 +100,7 @@ import dev.cofob.design.CfSlider
 import dev.cofob.design.CfTypography
 import dev.cofob.design.CofobTheme
 import dev.cofob.design.cfHueColors
+import kotlin.math.roundToInt
 
 /** An icon in the header of a page. */
 @Composable
@@ -331,7 +336,10 @@ private fun BoardPage(id: Long) {
                     enter = expandHorizontally(motion.spatialLarge(), Alignment.End) + fadeIn(motion.effects()),
                     exit = shrinkHorizontally(motion.spatialLarge(), Alignment.End) + fadeOut(motion.effects()),
                 ) {
-                    Row {
+                    // A card from the Inbox needs the space of the board and not of the Inbox.
+                    val away = drag?.let { it.from == INBOX.toString() && it.over != it.from } == true
+                    val shift by animateFloatAsState(if (away) 1f else 0f, motion.spatialLarge(), label = "inbox")
+                    Row(Modifier.movesAside { shift }) {
                         Column(
                             INBOX.toString(),
                             Modifier.widthIn(max = 304.dp).padding(CofobTheme.metrics.space3),
@@ -363,6 +371,18 @@ private fun BoardPage(id: Long) {
     }
 }
 
+/** Goes a part of its width to the start and becomes transparent. The content next to it gets the space. */
+private fun Modifier.movesAside(progress: () -> Float) = clipToBounds()
+    .layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        val hidden = (placeable.width * ASIDE * progress()).roundToInt()
+        layout(placeable.width - hidden, placeable.height) { placeable.placeRelative(-hidden, 0) }
+    }
+    .graphicsLayer { alpha = 1 - (1 - ASIDE_ALPHA) * progress() }
+
+private const val ASIDE = 0.5f
+private const val ASIDE_ALPHA = 0.45f
+
 @Composable
 private fun BoardHeader(board: Board, canShowInbox: Boolean) {
     val model = LocalModel.current
@@ -377,6 +397,12 @@ private fun BoardHeader(board: Board, canShowInbox: Boolean) {
         Modifier.fillMaxWidth().padding(metrics.space2, metrics.space2, metrics.space2, 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Next to the Inbox, so that people see what it does.
+        if (canShowInbox) {
+            val label = if (settings.showInbox) "Hide the Inbox" else "Show the Inbox"
+            val variant = if (settings.showInbox) CfButtonVariant.Secondary else CfButtonVariant.Ghost
+            CfIconButton({ model.app.settings.change { it.copy(showInbox = !it.showInbox) } }, label, variant = variant) { Glyph(R.drawable.ic_inbox) }
+        }
         HeaderButton(R.drawable.ic_arrow_left, "All boards") { model.nav.board = null }
         Box(Modifier.weight(1f)) {
             Row(
@@ -393,11 +419,6 @@ private fun BoardHeader(board: Board, canShowInbox: Boolean) {
                 state.boards.map { CfMenuItem("${it.id}", it.name, type = CfMenuItemType.Radio, checked = it.id == board.id) },
                 { model.nav.board = it.id.toLong() },
             )
-        }
-        if (canShowInbox) {
-            val label = if (settings.showInbox) "Hide the Inbox" else "Show the Inbox"
-            val variant = if (settings.showInbox) CfButtonVariant.Secondary else CfButtonVariant.Ghost
-            CfIconButton({ model.app.settings.change { it.copy(showInbox = !it.showInbox) } }, label, variant = variant) { Glyph(R.drawable.ic_inbox) }
         }
         StarButton(board)
         HeaderButton(R.drawable.ic_palette, "Background") { painting = true }
