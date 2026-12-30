@@ -9,6 +9,8 @@ struct Assets;
 /// Sends a file of the frontend, or its page for all other paths.
 pub async fn serve(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
+    // Cloudflare also shows this page without the extension.
+    let path = if path == "privacy" { "privacy.html" } else { path };
     let (path, file) = match Assets::get(path) {
         Some(file) => (path, file),
         // A missing script must not look like a page.

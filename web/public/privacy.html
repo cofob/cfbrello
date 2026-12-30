@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy · cfbrello</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <style>
+      :root { color-scheme: light dark; }
+      body { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem; font: 1rem/1.6 system-ui, sans-serif; }
+    </style>
+  </head>
+  <body>
+    <h1>Privacy</h1>
+    <p>cfbrello is a personal kanban board. This installation has one user, its owner. Other people cannot sign in.</p>
+    <h2>Data from Google</h2>
+    <p>If the owner connects a Google account, cfbrello uses it only for these functions:</p>
+    <ul>
+      <li>It creates the calendar "cfbrello" and keeps cards with a time there as events.</li>
+      <li>It keeps cards with a date as tasks in Google Tasks, and adds new tasks to the board as cards.</li>
+      <li>It reads the list of calendars and their events to show them in the planner. It does not store these events.</li>
+    </ul>
+    <p>The database of this installation contains the cards, the connection between cards and their events or tasks, the IDs of the calendars, and a token for the access to Google.</p>
+    <h2>Who gets the data</h2>
+    <p>cfbrello does not sell data, does not show advertisements, and does not use data to train AI models. Only the hosting provider of this installation processes the data. If the owner connects an assistant over MCP, it can read the cards, also those that came from Google Tasks or from the calendar "cfbrello". It cannot read the other calendars.</p>
+    <p>The use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+    <h2>End of the access</h2>
+    <p>"Disconnect" in the settings deletes the token and ends the access. It is also possible in the <a href="https://myaccount.google.com/connections">Google account</a>. The owner can delete cards from the archive at any time.</p>
+  </body>
+</html>

@@ -58,6 +58,6 @@ self.addEventListener("fetch", (event) => {
   else if (/^\/api\/images\/\d+$/.test(url.pathname)) event.respondWith(kept(request));
   else if (url.pathname.startsWith("/assets/") || url.pathname === "/theme.js")
     event.respondWith(caches.match(request).then((saved) => saved ?? fetch(request)));
-  else if (request.mode === "navigate" && !/^\/(api|auth|oauth|t|mcp|\.well-known)(\/|$)/.test(url.pathname))
+  else if (request.mode === "navigate" && !/^\/(api|auth|oauth|t|mcp|privacy|\.well-known)(\/|$)/.test(url.pathname))
     event.respondWith(fresh(request, SHELL, "/"));
 });
