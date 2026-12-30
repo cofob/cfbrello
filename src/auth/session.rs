@@ -10,7 +10,7 @@ use crate::{
     app::App,
     db::{Statement, sql},
     error::{Error, Result},
-    secret,
+    oauth, secret,
 };
 
 const LIFETIME: i64 = 30 * 24 * 60 * 60;
@@ -65,8 +65,17 @@ pub async fn is_owner(app: &App, headers: &HeaderMap) -> Result<bool> {
     Ok(find(app, headers).await?.is_some())
 }
 
-/// Lets only the owner in. Changes must also come from a page of this site.
+/// Lets the owner in, from the browser or from the app.
 pub async fn require_owner(State(app): State<App>, request: Request, next: Next) -> Result<Response> {
+    if !request.headers().contains_key(header::AUTHORIZATION) {
+        return require_browser(State(app), request, next).await;
+    }
+    // Other sites cannot send this header, so it needs no check of the origin.
+    if oauth::is_app(&app, request.headers()).await? { Ok(next.run(request).await) } else { Err(Error::Unauthorized) }
+}
+
+/// Lets only the browser of the owner in. Changes must also come from a page of this site.
+pub async fn require_browser(State(app): State<App>, request: Request, next: Next) -> Result<Response> {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         check_origin(&app, request.headers())?;
     }

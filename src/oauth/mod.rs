@@ -18,10 +18,13 @@ use tower_http::cors::CorsLayer;
 use crate::app::App;
 
 pub use authorize::{connections, consent, decide, disconnect};
-pub use bearer::{Access, is_active, require_token};
+pub use bearer::{Access, is_active, is_app, require_token};
 
 pub const READ: &str = "read";
 pub const READ_WRITE: &str = "read write";
+/// For the Android app: everything that the owner can do in the browser, but not MCP. It is not in the metadata, because
+/// some MCP clients ask for all scopes there.
+pub const APP: &str = "app";
 
 pub fn router() -> Router<App> {
     // These endpoints use no cookies, so pages of other sites can call them.
@@ -62,6 +65,8 @@ async fn server_metadata(State(app): State<App>) -> Json<Value> {
         "scopes_supported": ["read", "write"],
         "client_id_metadata_document_supported": true,
         "authorization_response_iss_parameter_supported": true,
+        // Shows the app that this server knows its scope.
+        "cfbrello_app_api": 1,
     }))
 }
 

@@ -45,6 +45,13 @@ pub fn routes(app: App) -> Router {
         .route("/api/images", post(files::upload_image).layer(DefaultBodyLimit::disable()))
         .route("/api/images/{id}", get(files::download_image))
         .route_layer(owner)
+        // Only the browser approves clients, so that the token of the app cannot make other tokens.
+        .route(
+            "/api/consent/{id}",
+            get(oauth::consent)
+                .post(oauth::decide)
+                .route_layer(middleware::from_fn_with_state(app.clone(), auth::require_browser)),
+        )
         .route("/t/{token}", get(files::ticket_download).put(files::ticket_upload).layer(DefaultBodyLimit::disable()));
     Router::new()
         .nest("/api", api)

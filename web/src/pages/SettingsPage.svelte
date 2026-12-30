@@ -165,7 +165,7 @@
         items={connections.map((connection) => ({
           id: String(connection.id),
           title: connection.client,
-          description: `${connection.write ? "Reads and changes" : "Only reads"}. Connected ${day(connection.created_at)}${connection.last_used_at ? `, last used ${day(connection.last_used_at)}` : ", never used"}.`,
+          description: `${connection.app ? "Full access" : connection.write ? "Reads and changes" : "Only reads"}. Connected ${day(connection.created_at)}${connection.last_used_at ? `, last used ${day(connection.last_used_at)}` : ", never used"}.`,
           trailing: disconnectButton,
         }))}
       />

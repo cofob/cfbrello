@@ -194,3 +194,65 @@ async fn private_metadata_documents_are_not_loaded() {
         assert_eq!(service.authorize(client, &[]).await.status(), StatusCode::BAD_REQUEST, "{client}");
     }
 }
+
+impl Service {
+    /// Goes through the flow of the Android app and returns its token.
+    pub async fn app_token(&self) -> String {
+        let client = self.register().await;
+        let page = location(&self.authorize(&client, &[("scope", "app"), ("resource", "")]).await).to_owned();
+        assert_eq!(self.get(&format!("/api{page}")).await["app"], true);
+        let decided = self.post(&format!("/api{page}"), json!({ "allow": true, "write": false })).await;
+        let url: Url = decided["redirect"].as_str().unwrap().parse().unwrap();
+        let code = url.query_pairs().find(|(name, _)| name == "code").unwrap().1.into_owned();
+        let tokens = json(self.exchange(&client, &code).await).await;
+        assert_eq!((&tokens["scope"], &tokens["refresh_token"]), (&json!("app"), &Value::Null));
+        assert_eq!(tokens["expires_in"], 30 * 24 * 60 * 60);
+        text(&tokens, "access_token")
+    }
+
+    pub async fn with_token(&self, method: Method, path: &str, token: &str) -> Response {
+        self.http.request(method, format!("{}{path}", self.url)).bearer_auth(token).send().await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_app_has_all_rights_but_no_mcp() {
+    let service = Service::start().await;
+    let metadata = service.get("/.well-known/oauth-authorization-server").await;
+    assert_eq!((&metadata["cfbrello_app_api"], &metadata["scopes_supported"]), (&json!(1), &json!(["read", "write"])));
+
+    let token = service.app_token().await;
+    let card = service.card("Old").await;
+    let archive = service.http.patch(format!("{}/api/cards/{card}", service.url)).bearer_auth(&token);
+    assert_eq!(archive.json(&json!({ "archived": true })).send().await.unwrap().status(), StatusCode::OK);
+    let deleted = service.with_token(Method::DELETE, &format!("/api/cards/{card}"), &token).await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    assert_eq!(service.with_token(Method::GET, "/api/google", &token).await.status(), StatusCode::OK);
+    assert_eq!(service.call_mcp(&token).await.status(), StatusCode::UNAUTHORIZED);
+
+    // The token cannot approve another client, not even with the origin of the site.
+    let client = service.register().await;
+    let page = format!("/api{}", location(&service.authorize(&client, &[]).await));
+    let approve = service.http.post(format!("{}{page}", service.url)).bearer_auth(&token);
+    let approve = approve.header(header::ORIGIN, &service.url).json(&json!({ "allow": true, "write": true }));
+    assert_eq!(approve.send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // The owner sees the app and can end its access. The app can do this too.
+    let connections = service.get("/api/connections").await;
+    assert_eq!((&connections[0]["app"], &connections[0]["write"]), (&json!(true), &json!(false)));
+    let revoke = service.http.post(format!("{}/oauth/revoke", service.url)).form(&[("token", &token)]);
+    assert_eq!(revoke.send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(service.with_token(Method::GET, "/api/me", &token).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(service.get("/api/connections").await, json!([]));
+}
+
+#[tokio::test]
+async fn tokens_for_mcp_do_not_open_the_api() {
+    let service = Service::start().await;
+    let token = service.access_token(true).await;
+    assert_eq!(service.call_mcp(&token).await.status(), StatusCode::OK);
+    for token in [&token, "wrong", ""] {
+        let answer = service.with_token(Method::GET, "/api/boards", token).await;
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+    }
+}

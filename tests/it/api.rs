@@ -230,3 +230,81 @@ async fn changes_at_the_same_time_are_all_stored() {
     assert_eq!(json!(stored), json!(titles));
     assert_eq!(service.get("/api/me").await["revision"], 6);
 }
+
+#[tokio::test]
+async fn sync_sends_everything_and_then_only_changes() {
+    let service = Service::start().await;
+    let board = service.post("/api/boards", json!({ "name": "Home", "color": "blue", "lists": ["A", "B"] })).await;
+    let lists = service.get(&format!("/api/boards/{}", board["id"])).await["lists"].clone();
+    let (a, b) = (lists[0]["id"].as_i64().unwrap(), lists[1]["id"].as_i64().unwrap());
+    let create = async |title: &str| {
+        service.post("/api/cards", json!({ "list_id": a, "title": title, "description": "Text" })).await["id"].as_i64()
+    };
+    let (one, two) = (create("One").await.unwrap(), create("Two").await.unwrap());
+    let items = json!([{ "text": "Step", "done": true }]);
+    service.post(&format!("/api/cards/{one}/checklists"), json!({ "name": "Plan", "items": items })).await;
+    service.post(&format!("/api/cards/{one}/comments"), json!({ "body": "Hello" })).await;
+    let upload = service.request(Method::POST, &format!("/api/cards/{one}/attachments?name=a.txt")).body("file");
+    json(upload.send().await.unwrap()).await;
+
+    let list = |state: &Value, id: i64| {
+        let lists = state["lists"].as_array().unwrap();
+        lists.iter().find(|list| list["id"] == id).map(|list| list["card_ids"].clone())
+    };
+    let all = service.get("/api/sync").await;
+    assert_eq!((&all["full"], all["cards"].as_array().unwrap().len()), (&json!(true), 2));
+    assert_eq!(all["revision"], service.get("/api/me").await["revision"]);
+    assert_eq!((list(&all, a), list(&all, 1)), (Some(json!([one, two])), Some(json!([]))));
+    let card = all["cards"].as_array().unwrap().iter().find(|card| card["id"] == one).unwrap();
+    assert_eq!((&card["description"], &card["checklists"][0]["items"][0]["done"]), (&json!("Text"), &json!(true)));
+    assert_eq!((&card["files"][0]["name"], &card["discussion"][0]["body"]), (&json!("a.txt"), &json!("Hello")));
+    assert!(card["files"][0].get("blob_key").is_none() && card["created_at"].is_string());
+
+    let after = |state: &Value| format!("/api/sync?after={}", state["revision"]);
+    let same = service.get(&after(&all)).await;
+    assert_eq!((&same["full"], &same["cards"]), (&json!(false), &json!([])));
+    service.post(&format!("/api/cards/{two}/move"), json!({ "list_id": b })).await;
+    let moved = service.get(&after(&all)).await;
+    assert_eq!((list(&moved, a), list(&moved, b)), (Some(json!([one])), Some(json!([two]))));
+    assert_eq!((moved["cards"].as_array().unwrap().len(), &moved["cards"][0]["id"]), (1, &json!(two)));
+
+    // An archived card and the lists of an archived board are not there anymore.
+    let archive = |path: String| service.request(Method::PATCH, &path).json(&json!({ "archived": true })).send();
+    archive(format!("/api/cards/{two}")).await.unwrap();
+    let gone = service.get(&after(&moved)).await;
+    assert_eq!((list(&gone, b), &gone["cards"]), (Some(json!([])), &json!([])));
+    archive(format!("/api/boards/{}", board["id"])).await.unwrap();
+    let gone = service.get(&after(&gone)).await;
+    assert_eq!((&gone["boards"], list(&gone, a)), (&json!([]), None));
+
+    // The database of another server has other revisions.
+    assert_eq!(service.get("/api/sync?after=100000").await["full"], true);
+}
+
+#[tokio::test]
+async fn repeated_requests_create_nothing_twice() {
+    let service = Service::start().await;
+    let card = service.card("Card").await;
+    let send = async |path: &str, key: &str, body: Value| {
+        let request = service.request(Method::POST, path).header("idempotency-key", key).json(&body);
+        json(request.send().await.unwrap()).await["id"].as_i64().unwrap()
+    };
+    for (path, body) in [
+        ("/api/boards", json!({ "name": "Board", "color": "blue" })),
+        ("/api/boards/1/lists", json!({ "name": "List" })),
+        ("/api/cards", json!({ "list_id": 1, "title": "New" })),
+        (&format!("/api/cards/{card}/checklists"), json!({ "name": "Plan", "items": [] })),
+        (&format!("/api/cards/{card}/comments"), json!({ "body": "Hello" })),
+        ("/api/labels", json!({ "name": "Label", "color": "red" })),
+        (&format!("/api/cards/{card}/attachments?name=a.txt"), json!("file")),
+    ] {
+        let first = send(path, "one", body.clone()).await;
+        assert_eq!(send(path, "one", body.clone()).await, first, "{path}");
+        assert_ne!(send(path, "two", body).await, first, "{path}");
+    }
+    let body = json!({ "list_id": 1, "title": "At once" });
+    let ids = futures_util::future::join_all((0..4).map(|_| send("/api/cards", "same", body.clone()))).await;
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    let cards = service.get("/api/inbox").await["cards"].clone();
+    assert_eq!(cards.as_array().unwrap().iter().filter(|card| card["title"] == "At once").count(), 1);
+}

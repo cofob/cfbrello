@@ -26,7 +26,14 @@
     <div class="consent">
       <Stack gap="lg">
         <Heading level={1} size="2xl">Connect {consent.client}?</Heading>
-        <Text>It gets access to all your boards, cards, and attachments with MCP.</Text>
+        {#if consent.app}
+          <Text>It gets full access to all your boards, cards, and attachments, as you have in this browser.</Text>
+          <Alert tone="warning" title="It can also delete">
+            Continue only if you started the sign-in in your app a moment ago.
+          </Alert>
+        {:else}
+          <Text>It gets access to all your boards, cards, and attachments with MCP.</Text>
+        {/if}
         <DescriptionList
           items={[
             { term: "Identity", description: consent.verified_host ? `Published by ${consent.verified_host}` : "Not verified. The app chose its name itself." },

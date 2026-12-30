@@ -12,7 +12,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 
 use crate::{
-    app::{App, OWNER, is_picture},
+    app::{App, OWNER, RequestKey, is_picture},
     db::sql,
     error::{Error, Result},
     secret,
@@ -38,10 +38,11 @@ pub async fn upload(
     State(app): State<App>,
     Path(card): Path<i64>,
     Query(query): Query<UploadQuery>,
+    key: RequestKey,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Attachment>> {
-    Ok(Json(app.attach(OWNER, card, &query.name, mime(&headers), content(body)).await?))
+    Ok(Json(app.attach(OWNER, &key, card, &query.name, mime(&headers), content(body)).await?))
 }
 
 pub async fn download(
@@ -185,7 +186,9 @@ pub async fn ticket_upload(
         RETURNING card_id, name, actor";
     let ticket: Ticket = app.db.one(sql!(delete, secret::hash(&token))).await?;
     let name = ticket.name.or(query.name).unwrap_or_else(|| "file".into());
-    Ok(Json(app.attach(&ticket.actor, ticket.card_id, &name, mime(&headers), content(body)).await?))
+    Ok(Json(
+        app.attach(&ticket.actor, &RequestKey::default(), ticket.card_id, &name, mime(&headers), content(body)).await?,
+    ))
 }
 
 /// The whole content of a small file.

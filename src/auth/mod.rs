@@ -7,7 +7,7 @@ use axum::{Router, routing::get};
 
 use crate::app::App;
 
-pub use session::{cookie, is_owner, require_owner, set_cookie};
+pub use session::{cookie, is_owner, require_browser, require_owner, set_cookie};
 
 pub fn router() -> Router<App> {
     Router::new()

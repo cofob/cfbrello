@@ -3,7 +3,7 @@ use http::{StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{OAuthError, authorize::is_our_resource, clients};
+use super::{APP, OAuthError, authorize::is_our_resource, clients};
 use crate::{
     app::App,
     db::{Db, flag, sql},
@@ -13,6 +13,8 @@ use crate::{
 
 const ACCESS_SECONDS: i64 = 60 * 60;
 const REFRESH_SECONDS: i64 = 90 * 24 * 60 * 60;
+/// As long as a session of the browser.
+pub const APP_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 #[derive(Deserialize)]
 pub struct TokenForm {
@@ -117,6 +119,16 @@ async fn issue(db: &Db, grant: Grant) -> Result<Value> {
             seconds
         )
     };
+    // A refresh token works one time. A phone loses answers, and then the second try would end the whole grant.
+    if grant.scope == APP {
+        db.run(insert(&access, false, APP_SECONDS)).await?;
+        return Ok(json!({
+            "access_token": access,
+            "token_type": "Bearer",
+            "expires_in": APP_SECONDS,
+            "scope": APP,
+        }));
+    }
     db.batch(vec![insert(&access, false, ACCESS_SECONDS), insert(&refresh, true, REFRESH_SECONDS)]).await?;
     Ok(json!({
         "access_token": access,

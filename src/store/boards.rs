@@ -7,13 +7,17 @@ const BOARD: &str = "SELECT b.id, b.name, b.color, b.starred, b.archived_at IS N
   (SELECT count(*) FROM card c JOIN list l ON l.id = c.list_id
    WHERE l.board_id = b.id AND l.archived_at IS NULL AND c.archived_at IS NULL) AS cards
   FROM board b";
-const LIST: &str = "SELECT id, board_id, name, color, archived_at IS NOT NULL AS archived,
-  mark_cards, add_label_id, collects_done FROM list";
+pub(super) const LIST_COLUMNS: &str = "SELECT id, board_id, name, color, archived_at IS NOT NULL AS archived,
+  mark_cards, add_label_id, collects_done";
+
+pub(super) fn all(archived: bool) -> Statement {
+    let order = "ORDER BY b.starred DESC, b.position, b.id";
+    sql!(format!("{BOARD} WHERE (b.archived_at IS NOT NULL) = ? {order}"), archived)
+}
 
 impl Store {
     pub async fn boards(&self, archived: bool) -> Result<Vec<Board>> {
-        let order = "ORDER BY b.starred DESC, b.position, b.id";
-        self.db.all(sql!(format!("{BOARD} WHERE (b.archived_at IS NOT NULL) = ? {order}"), archived)).await
+        self.db.all(all(archived)).await
     }
 
     pub async fn board(&self, id: i64) -> Result<Board> {
@@ -23,7 +27,7 @@ impl Store {
     pub async fn board_with_lists(&self, id: i64) -> Result<BoardWithLists> {
         let board = self.board(id).await?;
         let order = "WHERE board_id = ? AND archived_at IS NULL ORDER BY position, id";
-        let lists: Vec<List> = self.db.all(sql!(format!("{LIST} {order}"), id)).await?;
+        let lists: Vec<List> = self.db.all(sql!(format!("{LIST_COLUMNS} FROM list {order}"), id)).await?;
         let mut lists: Vec<_> = lists.into_iter().map(|list| ListWithCards { list, cards: Vec::new() }).collect();
         for card in self.cards_of_board(id).await? {
             if let Some(list) = lists.iter_mut().find(|list| list.list.id == card.list_id) {
@@ -126,17 +130,21 @@ impl Store {
     }
 
     pub async fn list(&self, id: i64) -> Result<List> {
-        self.db.one(sql!(format!("{LIST} WHERE id = ?"), id)).await
+        self.db.one(sql!(format!("{LIST_COLUMNS} FROM list WHERE id = ?"), id)).await
     }
 
     /// The list that takes the done cards of a board.
     pub(super) async fn collector(&self, board: Option<i64>) -> Result<Option<List>> {
-        let query = format!("{LIST} WHERE board_id = ? AND collects_done AND archived_at IS NULL");
+        let query = format!("{LIST_COLUMNS} FROM list WHERE board_id = ? AND collects_done AND archived_at IS NULL");
         self.db.optional(sql!(query, board)).await
     }
 
     pub async fn archived_lists(&self) -> Result<Vec<List>> {
-        self.db.all(sql!(format!("{LIST} WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC"))).await
+        self.db
+            .all(sql!(format!(
+                "{LIST_COLUMNS} FROM list WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC"
+            )))
+            .await
     }
 
     pub async fn create_list(&self, board_id: i64, name: &str, color: Color) -> Result<i64> {

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::resources;
 use crate::{
-    app::App,
+    app::{App, RequestKey},
     error::{Error, Result, bad},
     fetch, files,
     store::*,
@@ -571,12 +571,12 @@ async fn attach(Call { app, actor }: &Call, new: NewFile) -> Result<Attachment> 
             }
             let Ok(bytes) = BASE64_STANDARD.decode(data.trim()) else { return bad("The data is not base64") };
             let content = stream::iter([Ok(bytes.into())]);
-            app.attach(actor, new.card_id, &new.name, None, content).await
+            app.attach(actor, &RequestKey::default(), new.card_id, &new.name, None, content).await
         }
         (None, Some(url)) => {
             let Ok(url) = url.parse() else { return bad("The URL is not valid") };
             let file = fetch::download(&app.http, &url, Duration::from_secs(120)).await?;
-            app.attach(actor, new.card_id, &new.name, file.mime.as_deref(), file.content).await
+            app.attach(actor, &RequestKey::default(), new.card_id, &new.name, file.mime.as_deref(), file.content).await
         }
         _ => bad("Give data or url"),
     }

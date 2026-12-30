@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    app::{App, OWNER},
+    app::{App, OWNER, RequestKey},
     error::Result,
     events::{self, changes},
     oauth,
@@ -30,6 +30,7 @@ type Answer<T> = Result<Json<T>>;
 pub fn router() -> Router<App> {
     Router::new()
         .route("/me", get(me))
+        .route("/sync", get(sync))
         .route("/events", get(events))
         .route("/boards", get(boards).post(create_board))
         .route("/boards/{id}", get(board).patch(update_board).delete(delete_board))
@@ -58,7 +59,6 @@ pub fn router() -> Router<App> {
         .route("/archive", get(archive))
         .route("/connections", get(oauth::connections))
         .route("/connections/{id}", delete(oauth::disconnect))
-        .route("/consent/{id}", get(oauth::consent).post(oauth::decide))
 }
 
 #[derive(Serialize)]
@@ -74,6 +74,31 @@ async fn me(State(app): State<App>) -> Answer<Me> {
     let revision = app.revision().await?;
     let preferences = app.store().preferences().await?;
     Ok(Json(Me { mcp_url: app.config.mcp_url(), max_upload: app.config.max_upload(), preferences, revision }))
+}
+
+#[derive(Deserialize)]
+struct SyncQuery {
+    after: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct Sync {
+    max_upload: u64,
+    mcp_url: String,
+    preferences: Preferences,
+    #[serde(flatten)]
+    snapshot: Snapshot,
+}
+
+/// Everything that the app shows without a connection, or what changed after a revision.
+async fn sync(State(app): State<App>, Query(query): Query<SyncQuery>) -> Answer<Sync> {
+    Ok(Json(Sync {
+        max_upload: app.config.max_upload(),
+        mcp_url: app.config.mcp_url(),
+        // The preferences have no old state that another change needs, so they can be newer than the revision.
+        preferences: app.store().preferences().await?,
+        snapshot: app.store().snapshot(query.after).await?,
+    }))
 }
 
 async fn set_preferences(State(app): State<App>, Json(new): Json<Preferences>) -> Result<StatusCode> {
@@ -130,8 +155,8 @@ struct NewBoard {
     lists: Vec<String>,
 }
 
-async fn create_board(State(app): State<App>, Json(new): Json<NewBoard>) -> Answer<Board> {
-    let id = app.mutate(OWNER, async |store| store.create_board(&new.name, new.color, &new.lists).await).await?;
+async fn create_board(State(app): State<App>, key: RequestKey, Json(new): Json<NewBoard>) -> Answer<Board> {
+    let id = app.create(OWNER, &key, async |store| store.create_board(&new.name, new.color, &new.lists).await).await?;
     Ok(Json(app.store().board(id).await?))
 }
 
@@ -159,8 +184,13 @@ struct NewList {
     name: String,
 }
 
-async fn create_list(State(app): State<App>, Path(id): Path<i64>, Json(new): Json<NewList>) -> Answer<List> {
-    let id = app.mutate(OWNER, async |store| store.create_list(id, &new.name, Color::Gray).await).await?;
+async fn create_list(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    key: RequestKey,
+    Json(new): Json<NewList>,
+) -> Answer<List> {
+    let id = app.create(OWNER, &key, async |store| store.create_list(id, &new.name, Color::Gray).await).await?;
     Ok(Json(app.store().list(id).await?))
 }
 
@@ -183,8 +213,8 @@ async fn inbox(State(app): State<App>) -> Answer<ListWithCards> {
     Ok(Json(app.store().inbox().await?))
 }
 
-async fn create_card(State(app): State<App>, Json(new): Json<NewCard>) -> Answer<LocatedCard> {
-    let id = app.mutate(OWNER, async |store| store.create_card(&new).await).await?;
+async fn create_card(State(app): State<App>, key: RequestKey, Json(new): Json<NewCard>) -> Answer<LocatedCard> {
+    let id = app.create(OWNER, &key, async |store| store.create_card(&new).await).await?;
     Ok(Json(app.store().located_card(id).await?))
 }
 
@@ -222,9 +252,11 @@ struct ChecklistBody {
 async fn create_checklist(
     State(app): State<App>,
     Path(card): Path<i64>,
+    key: RequestKey,
     Json(body): Json<ChecklistBody>,
 ) -> Answer<Checklist> {
-    let id = app.mutate(OWNER, async |store| store.save_checklist(card, None, &body.name, &body.items).await).await?;
+    let id =
+        app.create(OWNER, &key, async |store| store.save_checklist(card, None, &body.name, &body.items).await).await?;
     Ok(Json(app.store().checklist(card, id).await?))
 }
 
@@ -260,9 +292,10 @@ struct CommentBody {
 async fn create_comment(
     State(app): State<App>,
     Path(card): Path<i64>,
+    key: RequestKey,
     Json(new): Json<CommentBody>,
 ) -> Answer<Comment> {
-    let id = app.mutate(OWNER, async |store| store.add_comment(card, &new.body).await).await?;
+    let id = app.create(OWNER, &key, async |store| store.add_comment(card, &new.body).await).await?;
     Ok(Json(app.store().comment(id).await?))
 }
 
@@ -291,8 +324,10 @@ async fn labels(State(app): State<App>) -> Answer<Vec<Label>> {
     Ok(Json(app.store().labels().await?))
 }
 
-async fn create_label(State(app): State<App>, Json(new): Json<LabelBody>) -> Answer<Label> {
-    Ok(Json(app.mutate(OWNER, async |store| store.save_label(None, &new.name, new.color).await).await?))
+async fn create_label(State(app): State<App>, key: RequestKey, Json(new): Json<LabelBody>) -> Answer<Label> {
+    let create = async |store: Store| Ok(store.save_label(None, &new.name, new.color).await?.id);
+    let id = app.create(OWNER, &key, create).await?;
+    Ok(Json(app.store().label(id).await?))
 }
 
 async fn update_label(State(app): State<App>, Path(id): Path<i64>, Json(new): Json<LabelBody>) -> Answer<Label> {

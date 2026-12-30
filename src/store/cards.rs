@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::*;
 
-const COLUMNS: &str = "c.id, c.list_id, c.title, c.due, c.done_at IS NOT NULL AS done,
+pub(super) const COLUMNS: &str = "c.id, c.list_id, c.title, c.due, c.done_at IS NOT NULL AS done,
   c.archived_at IS NOT NULL AS archived, c.description <> '' AS has_description, c.cover_attachment_id AS cover,
   (SELECT json_group_array(json_object('id', l.id, 'name', l.name, 'color', l.color) ORDER BY l.id)
    FROM card_label cl JOIN label l ON l.id = cl.label_id WHERE cl.card_id = c.id) AS labels,
@@ -59,6 +59,10 @@ fn fts_query(text: &str) -> String {
         .map(|word| format!("\"{word}\"*"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+pub(super) fn labels() -> Statement {
+    sql!("SELECT id, name, color FROM label ORDER BY id")
 }
 
 impl Store {
@@ -373,7 +377,11 @@ impl Store {
     }
 
     pub async fn labels(&self) -> Result<Vec<Label>> {
-        self.db.all(sql!("SELECT id, name, color FROM label ORDER BY id")).await
+        self.db.all(labels()).await
+    }
+
+    pub async fn label(&self, id: i64) -> Result<Label> {
+        self.db.one(sql!("SELECT id, name, color FROM label WHERE id = ?", id)).await
     }
 
     /// Creates a label, or changes an existing one.

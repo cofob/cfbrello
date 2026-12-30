@@ -154,6 +154,7 @@ export interface Connection {
   id: number;
   client: string;
   write: boolean;
+  app: boolean;
   created_at: number;
   last_used_at: number | null;
 }
@@ -178,4 +179,5 @@ export interface Consent {
   redirect_to: string;
   loopback: boolean;
   write: boolean;
+  app: boolean;
 }

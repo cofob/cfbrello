@@ -11,6 +11,7 @@ mod cards;
 mod checklists;
 mod google;
 mod model;
+mod sync;
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -23,9 +24,10 @@ use serde_json::{Value, json};
 pub use attachments::NewBlob;
 pub use google::*;
 pub use model::*;
+pub use sync::Snapshot;
 
 use crate::{
-    db::{Db, Statement, sql},
+    db::{Db, Statement, json_text, rows, sql},
     error::{Error, Result, bad},
 };
 

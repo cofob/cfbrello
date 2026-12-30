@@ -6,7 +6,7 @@ use axum::{
 use http::{HeaderMap, StatusCode, header};
 use serde::Deserialize;
 
-use super::READ_WRITE;
+use super::{APP, READ_WRITE, token::APP_SECONDS};
 use crate::{
     app::App,
     db::{flag, sql},
@@ -74,13 +74,37 @@ struct Found {
 async fn access(app: &App, hash: &str) -> Result<Option<Access>> {
     let query = "SELECT g.id, c.name, g.scope, coalesce(g.last_used_at, 0) < unixepoch() - 60 AS stale
         FROM oauth_token t JOIN oauth_grant g ON g.id = t.grant_id JOIN oauth_client c ON c.id = g.client_id
-        WHERE t.hash = ? AND NOT t.refresh AND t.expires_at > unixepoch()";
-    let Some(found) = app.db.optional::<Found>(sql!(query, hash)).await? else { return Ok(None) };
+        WHERE t.hash = ? AND NOT t.refresh AND t.expires_at > unixepoch() AND g.scope <> ?";
+    let Some(found) = app.db.optional::<Found>(sql!(query, hash, APP)).await? else { return Ok(None) };
     if found.stale {
         app.db.run(sql!("UPDATE oauth_grant SET last_used_at = unixepoch() WHERE id = ?", found.id)).await?;
     }
     let actor = format!("mcp:{}", found.name);
     Ok(Some(Access { grant: found.id, actor, write: found.scope == READ_WRITE }))
+}
+
+/// Whether the request has a token of the app. With each use, its time starts again.
+pub async fn is_app(app: &App, headers: &HeaderMap) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Found {
+        id: i64,
+        #[serde(deserialize_with = "flag")]
+        stale: bool,
+    }
+    let Some(hash) = bearer(headers).map(secret::hash) else { return Ok(false) };
+    let query = "SELECT g.id, coalesce(g.last_used_at, 0) < unixepoch() - 60 AS stale
+        FROM oauth_token t JOIN oauth_grant g ON g.id = t.grant_id
+        WHERE t.hash = ? AND t.expires_at > unixepoch() AND g.scope = ?";
+    let Some(found) = app.db.optional::<Found>(sql!(query, hash, APP)).await? else { return Ok(false) };
+    if found.stale {
+        app.db
+            .batch(vec![
+                sql!("UPDATE oauth_grant SET last_used_at = unixepoch() WHERE id = ?", found.id),
+                sql!("UPDATE oauth_token SET expires_at = unixepoch() + ? WHERE hash = ?", APP_SECONDS, hash),
+            ])
+            .await?;
+    }
+    Ok(true)
 }
 
 /// Whether the owner still allows the client. Long streams ask this again.

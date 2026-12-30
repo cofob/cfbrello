@@ -14,17 +14,13 @@ struct Found {
 /// The card and the board of a checklist `k`.
 const PLACE: &str = "JOIN card c ON c.id = k.card_id JOIN list l ON l.id = c.list_id";
 
+pub(super) const COLUMNS: &str = "id, name, (SELECT json_group_array(json_object('id', i.id, 'text', i.text,
+  'done', json(CASE WHEN i.done THEN 'true' ELSE 'false' END)) ORDER BY i.position)
+  FROM checklist_item i WHERE i.checklist_id = checklist.id) AS items";
+
 impl Store {
     pub(super) async fn checklists(&self, card: i64) -> Result<Vec<Checklist>> {
-        let items = "SELECT json_group_array(json_object('id', i.id, 'text', i.text,
-            'done', json(CASE WHEN i.done THEN 'true' ELSE 'false' END)) ORDER BY i.position)
-            FROM checklist_item i WHERE i.checklist_id = checklist.id";
-        self.db
-            .all(sql!(
-                format!("SELECT id, name, ({items}) AS items FROM checklist WHERE card_id = ? ORDER BY id"),
-                card
-            ))
-            .await
+        self.db.all(sql!(format!("SELECT {COLUMNS} FROM checklist WHERE card_id = ? ORDER BY id"), card)).await
     }
 
     pub async fn checklist(&self, card: i64, id: i64) -> Result<Checklist> {

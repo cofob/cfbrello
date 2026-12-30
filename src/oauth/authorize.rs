@@ -10,7 +10,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::{READ, READ_WRITE, clients};
+use super::{APP, READ, READ_WRITE, clients};
 use crate::{
     app::App,
     auth,
@@ -84,6 +84,9 @@ fn check<'a>(app: &App, query: &'a AuthorizeQuery) -> Result<(&'a str, &'static 
         return Err(("invalid_target", "The resource is not this MCP server"));
     }
     let scopes: Vec<&str> = query.scope.as_deref().unwrap_or(READ_WRITE).split_whitespace().collect();
+    if scopes.contains(&APP) {
+        return Ok((challenge, APP));
+    }
     Ok((challenge, if scopes.contains(&"write") || !scopes.contains(&READ) { READ_WRITE } else { READ }))
 }
 
@@ -113,6 +116,8 @@ pub struct Consent {
     /// The answer goes to a program on the computer of the browser.
     loopback: bool,
     write: bool,
+    /// The client is an app for the owner, with all rights.
+    app: bool,
 }
 
 pub async fn consent(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Consent>> {
@@ -136,6 +141,7 @@ pub async fn consent(State(app): State<App>, Path(id): Path<String>) -> Result<J
             .unwrap_or(format!("{}:", redirect.scheme())),
         loopback: is_loopback(&redirect),
         write: asked.scope == READ_WRITE,
+        app: asked.scope == APP,
     }))
 }
 
@@ -170,7 +176,8 @@ pub async fn decide(
         RETURNING client_id, redirect_uri, state, scope, challenge";
     let request: Request = app.db.one(sql!(delete, id)).await?;
     if decision.allow {
-        let scope = if decision.write { request.scope.as_str() } else { READ };
+        let full = decision.write || request.scope == APP;
+        let scope = if full { request.scope.as_str() } else { READ };
         let code = "INSERT INTO oauth_code (hash, grant_id, redirect_uri, challenge, expires_at)
             VALUES (?, last_insert_rowid(), ?, ?, unixepoch() + ?)";
         app.db
@@ -190,15 +197,17 @@ pub struct Connection {
     client: String,
     #[serde(deserialize_with = "flag")]
     write: bool,
+    #[serde(deserialize_with = "flag")]
+    app: bool,
     /// Unix seconds.
     created_at: i64,
     last_used_at: Option<i64>,
 }
 
 pub async fn connections(State(app): State<App>) -> Result<Json<Vec<Connection>>> {
-    let query = "SELECT g.id, c.name AS client, g.scope = ? AS write, g.created_at, g.last_used_at
+    let query = "SELECT g.id, c.name AS client, g.scope = ? AS write, g.scope = ? AS app, g.created_at, g.last_used_at
         FROM oauth_grant g JOIN oauth_client c ON c.id = g.client_id ORDER BY g.id DESC";
-    Ok(Json(app.db.all(sql!(query, READ_WRITE)).await?))
+    Ok(Json(app.db.all(sql!(query, READ_WRITE, APP)).await?))
 }
 
 pub async fn disconnect(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {

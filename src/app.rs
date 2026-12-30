@@ -1,7 +1,9 @@
 use std::{ops::Deref, sync::Arc, time::Duration};
 
+use axum::extract::FromRequestParts;
 use bytes::Bytes;
-use futures_util::Stream;
+use futures_util::{Stream, TryStreamExt};
+use http::request::Parts;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -34,6 +36,19 @@ impl Deref for App {
     type Target = State;
     fn deref(&self) -> &State {
         &self.0
+    }
+}
+
+/// The hash of the header `Idempotency-Key` and the path. The app sends it, so that it can repeat a request.
+#[derive(Default)]
+pub struct RequestKey(Option<String>);
+
+impl<S: Sync> FromRequestParts<S> for RequestKey {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self> {
+        let key = parts.headers.get("idempotency-key").and_then(|key| key.to_str().ok());
+        Ok(Self(key.map(|key| secret::hash(&format!("{} {key}", parts.uri.path())))))
     }
 }
 
@@ -83,20 +98,50 @@ impl App {
         }
     }
 
+    /// Creates a row and returns its ID. A second request with the same key creates nothing.
+    pub async fn create<F>(&self, actor: &str, key: &RequestKey, change: impl Fn(Store) -> F) -> Result<i64>
+    where
+        F: Future<Output = Result<i64>>,
+    {
+        let Some(key) = &key.0 else { return self.mutate(actor, change).await };
+        if let Some(id) = self.store().request(key).await? {
+            return Ok(id);
+        }
+        self.mutate(actor, async |store| {
+            // Two requests can come at the same moment. The slower one fails and gets here again.
+            if let Some(id) = store.request(key).await? {
+                return Ok(id);
+            }
+            let id = change(store.clone()).await?;
+            store.save_request(key, id);
+            Ok(id)
+        })
+        .await
+    }
+
     /// Stores a file and adds it to a card.
     pub async fn attach(
         &self,
         actor: &str,
+        key: &RequestKey,
         card: i64,
         name: &str,
         mime: Option<&str>,
         content: impl Stream<Item = Result<Bytes>> + Send,
     ) -> Result<Attachment> {
         self.store().located_card(card).await?;
+        if let Some(key) = &key.0
+            && let Some(id) = self.store().request(key).await?
+        {
+            // Some clients read the answer only after they sent the whole file.
+            let mut content = std::pin::pin!(content);
+            while content.try_next().await?.is_some() {}
+            return self.store().attachment(id).await;
+        }
         let name = file_name(name);
         let mime = file_type(&name, mime);
         let blob = self.store_blob(mime, content).await?;
-        let id = self.mutate(actor, async |store| store.add_attachment(card, &name, &blob).await).await?;
+        let id = self.create(actor, key, async |store| store.add_attachment(card, &name, &blob).await).await?;
         self.store().attachment(id).await
     }
 
@@ -138,9 +183,10 @@ impl App {
                 "DELETE FROM oauth_client WHERE created_at < unixepoch() - 86400
                 AND NOT EXISTS (SELECT 1 FROM oauth_grant WHERE client_id = oauth_client.id)"
             ),
-            // The newest revision stays, because the next one follows it.
+            sql!("DELETE FROM request WHERE created_at < unixepoch() - 30 * 86400"),
+            // The newest revision stays, because the next one follows it. An app that was offline asks for the others.
             sql!(
-                "DELETE FROM change WHERE created_at < unixepoch() - 3600
+                "DELETE FROM change WHERE created_at < unixepoch() - 7 * 86400
                 AND revision < (SELECT max(revision) FROM change)"
             ),
         ]);
