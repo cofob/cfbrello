@@ -42,6 +42,18 @@ in
       description = "File with the secret of the OIDC client. Only root must be able to read it.";
     };
 
+    googleClientId = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "OAuth client for Google Calendar and Google Tasks.";
+    };
+
+    googleClientSecretFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = "File with the secret of the OAuth client for Google. Only root must be able to read it.";
+    };
+
     s3SecretKeyFile = mkOption {
       type = types.nullOr types.path;
       default = null;
@@ -78,6 +90,8 @@ in
       }
       // optionalAttrs (cfg.ownerSub != null) { CFBRELLO_OWNER_SUB = cfg.ownerSub; }
       // optionalAttrs (cfg.clientSecretFile != null) { CFBRELLO_OIDC_CLIENT_SECRET_FILE = "%d/client-secret"; }
+      // optionalAttrs (cfg.googleClientId != null) { CFBRELLO_GOOGLE_CLIENT_ID = cfg.googleClientId; }
+      // optionalAttrs (cfg.googleClientSecretFile != null) { CFBRELLO_GOOGLE_CLIENT_SECRET_FILE = "%d/google-secret"; }
       // optionalAttrs (cfg.s3SecretKeyFile != null) { CFBRELLO_S3_SECRET_ACCESS_KEY_FILE = "%d/s3-secret"; }
       // cfg.environment;
 
@@ -89,6 +103,7 @@ in
         StateDirectoryMode = "0700";
         LoadCredential =
           optional (cfg.clientSecretFile != null) "client-secret:${cfg.clientSecretFile}"
+          ++ optional (cfg.googleClientSecretFile != null) "google-secret:${cfg.googleClientSecretFile}"
           ++ optional (cfg.s3SecretKeyFile != null) "s3-secret:${cfg.s3SecretKeyFile}";
 
         CapabilityBoundingSet = "";

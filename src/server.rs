@@ -14,8 +14,9 @@ use url::Url;
 use crate::{
     app::{App, State},
     assets,
-    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER},
+    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google},
     db::Db,
+    google::{self, Progress},
     platform::{Blobs, Cache, Database, Http, S3, Signal},
     routes, with_headers,
 };
@@ -45,6 +46,17 @@ pub struct Options {
     /// The `sub` claim of the only account that can sign in. The sign-in page of another account shows its value.
     #[arg(long, env = "CFBRELLO_OWNER_SUB")]
     pub owner_sub: Option<String>,
+
+    /// OAuth client for Google Calendar and Google Tasks. Its redirect URI is <PUBLIC_URL>/auth/google/callback
+    #[arg(long, env = "CFBRELLO_GOOGLE_CLIENT_ID")]
+    pub google_client_id: Option<String>,
+    #[arg(long, env = "CFBRELLO_GOOGLE_CLIENT_SECRET", hide_env_values = true)]
+    pub google_client_secret: Option<String>,
+    #[arg(long, env = "CFBRELLO_GOOGLE_CLIENT_SECRET_FILE")]
+    pub google_client_secret_file: Option<PathBuf>,
+    /// Another server in place of Google, for tests.
+    #[arg(long, env = "CFBRELLO_GOOGLE_API", hide = true)]
+    pub google_api: Option<String>,
 
     /// Stores attachments in this S3 bucket, not in the data directory.
     #[arg(long, env = "CFBRELLO_S3_BUCKET")]
@@ -84,6 +96,11 @@ impl Options {
             oidc_client_id: self.oidc_client_id,
             oidc_client_secret: secret(self.oidc_client_secret, self.oidc_client_secret_file)?,
             owner_sub: self.owner_sub,
+            google: Google::new(
+                self.google_client_id,
+                secret(self.google_client_secret, self.google_client_secret_file)?,
+                self.google_api,
+            ),
         }
         .check()?;
         Ok(App::new(State {
@@ -132,5 +149,22 @@ pub async fn clean_up(app: App) {
         if let Err(error) = app.clean_up().await {
             tracing::warn!("clean-up failed: {error:?}");
         }
+    }
+}
+
+/// Sends changes to Google soon after they happen, and looks for changes there.
+pub async fn sync_google(app: App) {
+    let mut changes = app.signal.wait_for_changes(Duration::MAX);
+    loop {
+        match google::sync(&app, false).await {
+            Ok(Progress::More) => continue,
+            Ok(_) => {}
+            Err(error) => tracing::warn!("synchronization with Google failed: {error:?}"),
+        }
+        if !changes.wait().await {
+            return;
+        }
+        // Several changes at once need only one synchronization.
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }

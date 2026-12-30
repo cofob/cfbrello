@@ -28,28 +28,32 @@ pub enum Backend {
 
 impl Backend {
     /// Starts a backend with empty data and returns its address.
-    pub async fn start(issuer: &str, owner: &str) -> (String, Self) {
+    pub async fn start(issuer: &str, google: &str, owner: &str) -> (String, Self) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}");
         if std::env::var("CFBRELLO_TEST_WORKER").is_ok() {
             drop(listener);
-            return (url.clone(), Self::worker(url, port, issuer, owner).await);
+            return (url.clone(), Self::worker(url, port, issuer, google, owner).await);
         }
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().to_str().unwrap();
         let options = ["cfbrello", "--public-url", &url, "--oidc-issuer", issuer, "--owner-sub", owner];
         let options = options.into_iter().chain(["--max-upload-mb=1", "--data-dir", data]);
+        let options = options.chain(["--google-client-id=id", "--google-client-secret=secret", "--google-api", google]);
         let app = Options::parse_from(options).open().unwrap();
         let server = router(app.clone());
         tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
         (url, Self::Server { app, dir })
     }
 
-    async fn worker(url: String, port: u16, issuer: &str, owner: &str) -> Self {
+    async fn worker(url: String, port: u16, issuer: &str, google: &str, owner: &str) -> Self {
         let variables = json!({
             "CFBRELLO_OIDC_ISSUER": issuer,
             "CFBRELLO_OWNER_SUB": owner,
+            "CFBRELLO_GOOGLE_API": google,
+            "CFBRELLO_GOOGLE_CLIENT_ID": "id",
+            "CFBRELLO_GOOGLE_CLIENT_SECRET": "secret",
             "CFBRELLO_MAX_UPLOAD_MB": "1",
         });
         let mut process = Command::new("node")

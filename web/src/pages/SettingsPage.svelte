@@ -18,14 +18,17 @@
   import { Trash2 } from "@lucide/svelte";
   import Appearance from "../components/Appearance.svelte";
   import ColorPicker from "../components/ColorPicker.svelte";
+  import GoogleSettings from "../components/GoogleSettings.svelte";
   import { api, ApiError } from "../lib/api";
   import { transition } from "../lib/motion.svelte";
+  import { query } from "../lib/router.svelte";
   import { store } from "../lib/store.svelte";
   import type { Archive, Color, Connection, Label } from "../lib/types";
 
   const confirm = useConfirm();
   const order = ["appearance", "labels", "connections", "archive"];
-  let tab = $state("appearance");
+  // Google sends the owner back to the connections.
+  let tab = $state(query().get("tab") ?? "appearance");
   const showTab = (next: string) =>
     void transition(() => (tab = next), { kind: "tab", direction: order.indexOf(next) > order.indexOf(tab) ? 1 : -1 });
   let archive = $state.raw<Archive>({ boards: [], lists: [], cards: [] });
@@ -169,6 +172,7 @@
     {:else}
       <Text tone="muted">Nothing is connected.</Text>
     {/if}
+    <GoogleSettings />
   </Stack>
 {/snippet}
 

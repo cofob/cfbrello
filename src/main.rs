@@ -1,4 +1,4 @@
-use cfbrello::server::{Options, clean_up, router};
+use cfbrello::server::{Options, clean_up, router, sync_google};
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
@@ -15,6 +15,9 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("CFBRELLO_OWNER_SUB is not set, so nobody can sign in. Sign in one time to see your ID.");
     }
     tokio::spawn(clean_up(app.clone()));
+    if app.config.google.is_some() {
+        tokio::spawn(sync_google(app.clone()));
+    }
 
     let shutdown = app.signal.shutdown.clone();
     let mut terminate = signal(SignalKind::terminate())?;

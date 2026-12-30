@@ -157,6 +157,21 @@ export interface Connection {
   created_at: number;
   last_used_at: number | null;
 }
+export interface GoogleStatus {
+  available: boolean;
+  connected: boolean;
+  calendars: { id: string; name: string; shown: boolean }[];
+  synced_at: number;
+  error: string | null;
+}
+export interface GoogleEvent {
+  id: string;
+  title: string;
+  /** Local date, or local date and time. */
+  start: string;
+  last_day: string;
+  url: string;
+}
 export interface Consent {
   client: string;
   verified_host: string | null;

@@ -2,7 +2,10 @@
 
 mod api;
 mod backend;
+mod google;
 mod mcp;
+#[path = "../../examples/mock_google.rs"]
+mod mock_google;
 #[path = "../../examples/mock_oidc.rs"]
 mod mock_oidc;
 mod oauth;
@@ -23,22 +26,35 @@ struct Service {
 impl Service {
     /// Starts the service and signs in as the owner.
     async fn start() -> Self {
-        let mut service = Self::start_with_owner("owner").await;
+        Self::start_with_google().await.0
+    }
+
+    /// Also returns the Google that the service can use.
+    async fn start_with_google() -> (Self, mock_google::Google) {
+        let (mut service, google) = Self::prepare("owner").await;
         let answer = service.sign_in("/b/1").await;
         assert_eq!(answer.status(), 303);
         assert_eq!(answer.headers()[header::LOCATION], "/b/1");
         service.cookie = cookie(&answer, "cfbrello-session");
-        service
+        (service, google)
     }
 
     async fn start_with_owner(owner: &str) -> Self {
+        Self::prepare(owner).await.0
+    }
+
+    async fn prepare(owner: &str) -> (Self, mock_google::Google) {
+        let google = mock_google::Google::new();
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let google_api = format!("http://{}", api.local_addr().unwrap());
+        tokio::spawn(google.clone().serve(api));
         let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", provider.local_addr().unwrap());
         tokio::spawn(mock_oidc::serve(provider));
-        let (url, backend) = Backend::start(&issuer, owner).await;
+        let (url, backend) = Backend::start(&issuer, &google_api, owner).await;
         cfbrello::server::set_up_tls();
         let http = reqwest::Client::builder().redirect(Policy::none()).build().unwrap();
-        Self { url, backend, http, cookie: String::new() }
+        (Self { url, backend, http, cookie: String::new() }, google)
     }
 
     /// Goes through the identity provider and returns the last answer.

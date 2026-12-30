@@ -3,8 +3,9 @@
 use axum::body::Body;
 use cfbrello::{
     app::{App, State},
-    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER},
+    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google},
     db::Db,
+    google,
     platform::{Blobs, Cache, Database, Http, Signal},
     routes, with_headers,
 };
@@ -21,17 +22,33 @@ fn start() {
 }
 
 #[event(fetch)]
-async fn fetch(request: HttpRequest, env: Env, _context: Context) -> Result<http::Response<Body>> {
+async fn fetch(request: HttpRequest, env: Env, context: Context) -> Result<http::Response<Body>> {
     // Cloudflare sends only requests for our own hosts, so the address of the request is the public address.
     let origin = Url::parse(&request.uri().to_string())?.origin().ascii_serialization();
-    Ok(with_headers(routes(open(env, &origin)?)).call(request).await?)
+    let app = open(env, &origin)?;
+    let changes = !matches!(*request.method(), http::Method::GET | http::Method::HEAD);
+    let response = with_headers(routes(app.clone())).call(request).await?;
+    if changes {
+        // The answer does not wait for Google.
+        context.wait_until(sync_google(app));
+    }
+    Ok(response)
 }
 
-/// Deletes old rows and files.
+async fn sync_google(app: App) {
+    if let Err(error) = google::sync(&app, false).await {
+        console_error!("synchronization with Google failed: {error:?}");
+    }
+}
+
+/// Deletes old rows and files, and looks for changes in Google.
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _context: ScheduleContext) {
     let result = match open(env, "https://localhost") {
-        Ok(app) => app.clean_up().await.map_err(|error| format!("{error:?}")),
+        Ok(app) => {
+            sync_google(app.clone()).await;
+            app.clean_up().await.map_err(|error| format!("{error:?}"))
+        }
         Err(error) => Err(error.to_string()),
     };
     if let Err(error) = result {
@@ -48,6 +65,11 @@ fn open(env: Env, origin: &str) -> Result<App> {
         oidc_client_id: var("CFBRELLO_OIDC_CLIENT_ID").unwrap_or(DEFAULT_CLIENT_ID.into()),
         oidc_client_secret: env.secret("CFBRELLO_OIDC_CLIENT_SECRET").ok().map(|secret| secret.to_string()),
         owner_sub: var("CFBRELLO_OWNER_SUB"),
+        google: Google::new(
+            var("CFBRELLO_GOOGLE_CLIENT_ID"),
+            var("CFBRELLO_GOOGLE_CLIENT_SECRET"),
+            var("CFBRELLO_GOOGLE_API"),
+        ),
     };
     Ok(App::new(State {
         config: config.check().map_err(|error| error.to_string())?,

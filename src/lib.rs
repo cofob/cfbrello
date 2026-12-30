@@ -9,6 +9,7 @@ pub mod error;
 mod events;
 mod fetch;
 mod files;
+pub mod google;
 mod mcp;
 mod oauth;
 pub mod platform;
@@ -37,6 +38,7 @@ media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none
 pub fn routes(app: App) -> Router {
     let owner = middleware::from_fn_with_state(app.clone(), auth::require_owner);
     let api = api::router().fallback(|| async { error::Error::NotFound }).layer(owner.clone());
+    let google = google::router().route_layer(owner.clone());
     let files = Router::new()
         .route("/api/cards/{id}/attachments", post(files::upload).layer(DefaultBodyLimit::disable()))
         .route("/api/attachments/{id}/{name}", get(files::download))
@@ -49,6 +51,7 @@ pub fn routes(app: App) -> Router {
         .merge(auth::router())
         .merge(oauth::router())
         .merge(files)
+        .merge(google)
         .merge(mcp::router(&app))
         .route("/healthz", get(|| async { "ok" }))
         .with_state(app)

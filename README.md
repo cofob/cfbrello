@@ -65,6 +65,12 @@ npm run migrate               # for an update, run this before the deployment
 
 Sign in to see your ID, add it to `.env` as `CFBRELLO_OWNER_SUB`, and deploy again. Files can have up to 95 MB, and large ones need the Paid plan.
 
+## Google Calendar and Google Tasks
+
+Cards with a time are events in the calendar `cfbrello`, and cards with only a date are tasks. Changes go in both directions, new tasks come into the Inbox, and the planner shows your other calendars.
+
+In Google Cloud, enable the Calendar API and the Tasks API, and create an OAuth client for a web application with the redirect URI `https://<host>/auth/google/callback`. Publish the app: in the status "Testing", the access ends after 7 days. Then set `CFBRELLO_GOOGLE_CLIENT_ID` and `CFBRELLO_GOOGLE_CLIENT_SECRET`, and connect in Settings → Connections.
+
 ## MCP
 
 Add `https://<host>/mcp` to your client and approve it in the browser. Agents can archive boards, lists, and cards, but they cannot delete them.

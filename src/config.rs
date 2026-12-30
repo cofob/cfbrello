@@ -11,6 +11,23 @@ pub struct Config {
     pub oidc_client_secret: Option<String>,
     /// The `sub` claim of the only account that can sign in.
     pub owner_sub: Option<String>,
+    /// Without it, there is no integration with Google.
+    pub google: Option<Google>,
+}
+
+/// The OAuth client for Google Calendar and Google Tasks.
+#[derive(Clone, Debug)]
+pub struct Google {
+    pub client_id: String,
+    pub client_secret: String,
+    /// Another server in place of Google, for tests.
+    pub api: Option<String>,
+}
+
+impl Google {
+    pub fn new(client_id: Option<String>, client_secret: Option<String>, api: Option<String>) -> Option<Self> {
+        Some(Self { client_id: client_id?, client_secret: client_secret?, api })
+    }
 }
 
 pub const DEFAULT_ISSUER: &str = "https://auth.cofob.dev/realms/my-internal";

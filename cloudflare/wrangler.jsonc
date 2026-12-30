@@ -14,7 +14,7 @@
   "d1_databases": [{ "binding": "DB", "database_name": "cfbrello", "migrations_dir": "../migrations" }],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "cfbrello" }],
   "kv_namespaces": [{ "binding": "CACHE" }],
-  "triggers": { "crons": ["*/15 * * * *"] },
+  "triggers": { "crons": ["*/5 * * * *"] },
   "vars": {
     "CFBRELLO_OIDC_ISSUER": "https://auth.cofob.dev/realms/my-internal",
     "CFBRELLO_OIDC_CLIENT_ID": "cfbrello"

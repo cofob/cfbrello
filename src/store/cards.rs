@@ -14,9 +14,10 @@ const COLUMNS: &str = "c.id, c.list_id, c.title, c.due, c.done_at IS NOT NULL AS
   (SELECT count(*) FROM comment WHERE card_id = c.id) AS comments,
   (SELECT count(*) FROM attachment WHERE card_id = c.id) AS attachments,
   list.name AS list, list.board_id, board.name AS board";
-const TABLES: &str = "FROM card c JOIN list ON list.id = c.list_id LEFT JOIN board ON board.id = list.board_id";
+pub(super) const TABLES: &str =
+    "FROM card c JOIN list ON list.id = c.list_id LEFT JOIN board ON board.id = list.board_id";
 /// Neither the card nor its list nor its board is in the archive.
-const VISIBLE: &str = "c.archived_at IS NULL AND list.archived_at IS NULL AND board.archived_at IS NULL";
+pub(super) const VISIBLE: &str = "c.archived_at IS NULL AND list.archived_at IS NULL AND board.archived_at IS NULL";
 
 /// The fields of a card that only its own page shows.
 #[derive(Deserialize)]

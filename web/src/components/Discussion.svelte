@@ -22,7 +22,7 @@
   const confirm = useConfirm();
   let editing = $state<number | null>(null);
 
-  const actor = (name: string) => (name === "ui" ? "You" : name.replace(/^mcp:/, ""));
+  const actor = (name: string) => ({ ui: "You", google: "Google" })[name] ?? name.replace(/^mcp:/, "");
 
   async function add(body: string) {
     return (await store.change(() => api.post<Comment>(`/cards/${card.id}/comments`, { body }))) !== undefined;

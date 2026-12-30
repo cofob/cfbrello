@@ -9,6 +9,7 @@ mod attachments;
 mod boards;
 mod cards;
 mod checklists;
+mod google;
 mod model;
 
 use std::{
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use attachments::NewBlob;
+pub use google::*;
 pub use model::*;
 
 use crate::{
