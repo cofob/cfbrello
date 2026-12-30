@@ -50,6 +50,7 @@ async function show({ animate = true } = {}) {
     const tile = (id: number) => visible(`main [data-item="card-${id}"]`);
     if (card && !old.card) return transition(update, { kind: "card-open", morph: { name: "card", from: tile(card) } });
     if (!card && old.card) return transition(update, { kind: "card-close", morph: { name: "card", to: () => tile(old.card!) } });
+    if (card !== old.card) return transition(update, { kind: "card" });
     return transition(update);
   }
   const tile = (path: string) => visible(`[data-board="${boardOf(path)}"]`);

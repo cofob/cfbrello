@@ -877,6 +877,16 @@ main:is([data-look="image"], [data-look="vivid"], [data-look="mesh"]) :is(.board
 :root[data-transition="inbox"]::view-transition-new(page),
 :root[data-transition="inbox"]::view-transition-new(lists) { animation: none; }
 
+/* Another card in the open pane: only the pane changes, and its old content stays below the new one. */
+:root[data-transition="card"]::view-transition-old(page),
+:root[data-transition="card"]::view-transition-old(lists),
+:root[data-transition="card"]::view-transition-old(board) { display: none; }
+:root[data-transition="card"]::view-transition-new(page),
+:root[data-transition="card"]::view-transition-new(lists),
+:root[data-transition="card"]::view-transition-new(board) { animation: none; }
+:root[data-transition="card"]::view-transition-old(card) { animation: vt-stay 300ms both; }
+:root[data-transition="card"]::view-transition-new(card) { animation: vt-in 200ms var(--cf-ease-standard) both; }
+
 /* A change of the appearance is one soft fade. */
 :root[data-transition="look"]::view-transition-old(*) { display: block; animation: vt-stay 300ms both; }
 :root[data-transition="look"]::view-transition-new(*) { animation: vt-in 300ms both; }

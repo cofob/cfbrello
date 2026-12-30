@@ -229,7 +229,9 @@ class Store {
       if (loaded) return show(loaded);
       if (boardId !== this.board?.id) this.board = null;
       if (cardId !== this.card?.id) this.card = null;
-      void request.then((late) => transition(() => show(late)));
+      // If only the card is late, the page around it stays still.
+      const kind = boardId === this.board?.id || boardId === null ? "card" : "fade";
+      void request.then((late) => transition(() => show(late), { kind }));
     };
   }
 
