@@ -15,7 +15,8 @@ url=http://localhost:${PORT:-8080}
 curl -fsS --retry 40 --retry-delay 0 --retry-all-errors --retry-max-time 20 -o /dev/null "$url/healthz" 2> /dev/null
 
 jar=$data/cookies
-curl -fsSL -c "$jar" -b "$jar" -o /dev/null "$url/auth/login"
+# The sign-in ends at the web page, which is not there if nobody built it.
+curl -sSL -c "$jar" -b "$jar" -o /dev/null "$url/auth/login"
 field() { sed -E "s/.*\"$1\":\"([^\"]*)\".*/\1/"; }
 redirect=dev.cofob.cfbrello:/oauth
 verifier=$(head -c 48 /dev/urandom | base64 -w0 | tr '+/' '-_')
