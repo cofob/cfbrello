@@ -29,6 +29,13 @@
         });
 
       devShells = eachSystem (pkgs: {
+        android = import ./nix/android.nix { inherit nixpkgs; inherit (pkgs.stdenv.hostPlatform) system; };
+        # Also has an emulator, which is a large download.
+        android-emulator = import ./nix/android.nix {
+          inherit nixpkgs;
+          inherit (pkgs.stdenv.hostPlatform) system;
+          emulator = true;
+        };
         default = pkgs.mkShell {
           packages = [
             (pkgs.rust-bin.stable.latest.default.override {
