@@ -16,7 +16,7 @@
   "kv_namespaces": [{ "binding": "CACHE" }],
   "triggers": { "crons": ["*/15 * * * *"] },
   "vars": {
-    "CFBRELLO_OIDC_ISSUER": "https://auth.cofob.dev/realms/master",
+    "CFBRELLO_OIDC_ISSUER": "https://auth.cofob.dev/realms/my-internal",
     "CFBRELLO_OIDC_CLIENT_ID": "cfbrello"
   },
   "secrets": { "required": ["CFBRELLO_OIDC_CLIENT_SECRET"] },

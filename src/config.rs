@@ -13,7 +13,7 @@ pub struct Config {
     pub owner_sub: Option<String>,
 }
 
-pub const DEFAULT_ISSUER: &str = "https://auth.cofob.dev/realms/master";
+pub const DEFAULT_ISSUER: &str = "https://auth.cofob.dev/realms/my-internal";
 pub const DEFAULT_CLIENT_ID: &str = "cfbrello";
 
 impl Config {
