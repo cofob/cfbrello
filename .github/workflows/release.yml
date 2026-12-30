@@ -36,8 +36,41 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
-  image:
+  # Only this job has the key.
+  apk:
     needs: [version, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-unsigned
+      - name: Sign the app
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION: ${{ needs.version.outputs.version }}
+          # Android refuses an update that has another key.
+          CERTIFICATE: fd5cc3dde293b46623a12b6e40af5414d5caad8c31ce1b2401faeaea19ecba97
+        run: |
+          tools=$(printf "%s\n" "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          trap 'rm -f key.jks' EXIT
+          base64 -d <<< "$KEYSTORE" > key.jks
+          mkdir dist
+          apk="dist/cfbrello-$VERSION.apk"
+          "$tools/apksigner" sign --ks key.jks --ks-key-alias cfbrello --ks-pass env:PASSWORD --v4-signing-enabled false \
+            --out "$apk" app-release-unsigned.apk
+          "$tools/apksigner" verify --print-certs "$apk" | grep -F "$CERTIFICATE"
+          "$tools/aapt2" dump badging "$apk" | grep -F "versionName='$VERSION'"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-signed
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    needs: [version, checks, apk]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -95,13 +128,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: binary-*
+          pattern: '{binary-*,android-signed}'
           merge-multiple: true
           path: dist
       - working-directory: dist
         run: |
-          files=(./*.tar.gz)
-          [[ ${#files[@]} == 2 ]]
+          files=(./*.tar.gz ./*.apk)
+          [[ ${#files[@]} == 3 ]]
           sha256sum "${files[@]}" > SHA256SUMS
       # GitHub has attestations only for public repositories.
       - if: ${{ !github.event.repository.private }}

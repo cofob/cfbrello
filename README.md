@@ -7,7 +7,7 @@ A kanban board for one person, with an MCP server for your agents. It is one sta
   <img src="docs/board.webp" alt="A board with three lists, and the Inbox next to it">
 </picture>
 
-Boards, an Inbox, a planner, checklists, attachments, search, automations, an archive, and live updates. It is also an app for phones.
+Boards, an Inbox, a planner, checklists, attachments, search, automations, an archive, and live updates. The web app can be installed on phones, and there is a [native app for Android](#android).
 
 ![An open card next to the board](docs/card.webp)
 
@@ -65,6 +65,12 @@ npm run migrate               # for an update, run this before the deployment
 
 Sign in to see your ID, add it to `.env` as `CFBRELLO_OWNER_SUB`, and deploy again. Files can have up to 95 MB, and large ones need the Paid plan.
 
+## Android
+
+Install `cfbrello-X.Y.Z.apk` from the [releases](https://github.com/cofob/cfbrello/releases) on Android 11 or newer. Enter the address of your server, which needs version 0.3.0 or newer and HTTPS, and approve the app in the browser.
+
+The app also works without a connection: it keeps a copy of your boards, and sends your changes later. On a foldable phone, it shows the board and a card next to each other. You can end its access in Settings → Connections.
+
 ## Archive
 
 In the automations of a list, set after how many days its cards go to the archive. The time starts when a card comes into the list. The archive has a search and filters, and you can restore or delete things there.
@@ -92,4 +98,14 @@ cargo run -- --public-url http://localhost:8080 --oidc-issuer http://127.0.0.1:9
 
 `cargo test` runs the tests. With `CFBRELLO_TEST_WORKER=1`, they use the Worker from `cloudflare/build.sh`. `scripts/build.sh` makes the static binaries.
 
-For a release, set the version in `Cargo.toml` and push the tag `vX.Y.Z` or `vX.Y.Z-rc.N`.
+The app is in `android/` and uses the Android kit of [cofob/design-system](https://github.com/cofob/design-system):
+
+```sh
+nix develop .#android   # or JDK 21 and the Android SDK
+android/scripts/design-system.sh
+cd android && ./gradlew installDebug
+```
+
+`android/scripts/test-server.sh ./gradlew testDebugUnitTest` runs its tests with a server from `cargo build`.
+
+For a release, set the version in `Cargo.toml` and push the tag `vX.Y.Z` or `vX.Y.Z-rc.N`. The secrets `ANDROID_KEYSTORE` (in Base64) and `ANDROID_KEYSTORE_PASSWORD` have the key for the app.
