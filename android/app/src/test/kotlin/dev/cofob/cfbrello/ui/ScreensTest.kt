@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -43,6 +44,7 @@ import dev.cofob.cfbrello.data.ListPatch
 import dev.cofob.cfbrello.data.Look
 import dev.cofob.cfbrello.data.Op
 import dev.cofob.cfbrello.data.SetPreferences
+import dev.cofob.cfbrello.data.Sort
 import dev.cofob.cfbrello.data.Tone
 import dev.cofob.cfbrello.data.UpdateBoard
 import dev.cofob.cfbrello.data.UpdateCard
@@ -289,6 +291,40 @@ class ScreensTest {
         rule.onNodeWithText("Save").performClick()
         rule.waitForIdle()
         assertEquals(14, app.repository.data.value.shown.lists.first { it.name == "To do" }.archiveAfterDays)
+    }
+
+    @Test
+    fun boardsCanShowOnlySomeLabels() {
+        show()
+        rule.onNodeWithText("Summer trip").performClick()
+        rule.onNodeWithContentDescription("Filter by labels").performClick()
+        // The first one is on the card of the board.
+        rule.onAllNodesWithText("Shopping").onLast().performClick()
+        picture("label-filter")
+        rule.onNodeWithText("Done").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Buy a tent for two people").assertExists()
+        rule.onNodeWithText("Print the map").assertDoesNotExist()
+        rule.onNodeWithText("1/3").assertExists()
+        picture("board-filtered")
+        rule.onNodeWithContentDescription("Filter by labels (1)").performClick()
+        rule.onNodeWithText("Show all cards").performClick()
+        rule.onNodeWithText("Done").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Print the map").assertExists()
+    }
+
+    @Test
+    fun listsCanSortTheirCards() {
+        show()
+        rule.onNodeWithText("Summer trip").performClick()
+        rule.onNodeWithContentDescription("Actions for To do").performClick()
+        rule.onNodeWithText("Sort cards").performClick()
+        picture("list-sort")
+        rule.onNodeWithText("Oldest first").performClick()
+        rule.waitForIdle()
+        assertEquals(Sort.Oldest, app.repository.data.value.shown.lists.first { it.name == "To do" }.sortCards)
+        rule.onNodeWithContentDescription("Sorted: Oldest first").assertExists()
     }
 
     @Test

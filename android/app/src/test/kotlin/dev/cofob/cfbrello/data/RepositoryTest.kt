@@ -17,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
@@ -189,9 +190,9 @@ class RepositoryTest {
         repository.perform(CreateCard(temporaryId(), INBOX, "Good"))
         other.send<_, Unit>("PATCH", "/cards/${gone.id}", CardPatch(archived = true))
         other.delete("/cards/${gone.id}")
-        // The new card gets the ID of the deleted one, and the comment must not go there.
+        // No other card gets the ID of the deleted one, so the comment cannot go there.
         val new = other.post<Card>("/cards", JsonObject(mapOf("list_id" to JsonPrimitive(1), "title" to JsonPrimitive("Other"))))
-        assertEquals(gone.id, new.id)
+        assertNotEquals(gone.id, new.id)
         Thread.sleep(1100)
         broken = { null }
         assertEquals(SyncResult.Done, repository.sync())
@@ -200,6 +201,22 @@ class RepositoryTest {
         queue.forEach { repository.discard(it.seq) }
         repository.sync()
         assertSame()
+    }
+
+    @Test
+    fun sortedListsHaveTheSameOrderOnTheServer() = runBlocking {
+        val first = card("First")
+        val second = card("Second")
+        for (sort in listOf(Sort.Newest, Sort.Oldest, Sort.Due, Sort.Manual)) {
+            repository.perform(UpdateList(INBOX, ListPatch(sortCards = sort)))
+            repository.perform(UpdateCard(second.id, CardPatch(due = "2027-01-05")))
+            val own = shown.cardsOf(shown.inbox!!).map { it.id }
+            assertEquals(SyncResult.Done, repository.sync())
+            assertSame()
+            if (sort != Sort.Manual) assertEquals(own, shown.inbox!!.cardIds)
+            val order = shown.inbox!!.cardIds.filter { it == first.id || it == second.id }
+            assertEquals(if (sort == Sort.Newest || sort == Sort.Due) listOf(second.id, first.id) else listOf(first.id, second.id), order)
+        }
     }
 
     @Test

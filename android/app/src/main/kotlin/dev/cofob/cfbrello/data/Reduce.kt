@@ -96,6 +96,7 @@ private fun AppState.updateList(op: UpdateList): AppState {
                     addLabelId = if (patch.addLabelId == null) old.addLabelId else patch.addLabelId.takeIf { it != 0L },
                     collectsDone = patch.collectsDone ?: old.collectsDone,
                     archiveAfterDays = if (patch.archiveAfterDays == null) old.archiveAfterDays else patch.archiveAfterDays.takeIf { it != 0 },
+                    sortCards = patch.sortCards ?: old.sortCards,
                 )
                 // Only one list of a board collects the done cards.
                 patch.collectsDone == true && old.boardId == list.boardId -> old.copy(collectsDone = false)

@@ -53,13 +53,17 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import dev.cofob.cfbrello.R
+import dev.cofob.cfbrello.data.AppState
 import dev.cofob.cfbrello.data.Board
 import dev.cofob.cfbrello.data.BoardPatch
+import dev.cofob.cfbrello.data.Card
 import dev.cofob.cfbrello.data.CardList
 import dev.cofob.cfbrello.data.CreateCard
 import dev.cofob.cfbrello.data.CreateList
@@ -68,8 +72,8 @@ import dev.cofob.cfbrello.data.ListPatch
 import dev.cofob.cfbrello.data.ListSurface
 import dev.cofob.cfbrello.data.Look
 import dev.cofob.cfbrello.data.Mark
-import dev.cofob.cfbrello.data.MoveCard
 import dev.cofob.cfbrello.data.MoveList
+import dev.cofob.cfbrello.data.Sort
 import dev.cofob.cfbrello.data.Picture
 import dev.cofob.cfbrello.data.Tone
 import dev.cofob.cfbrello.data.UpdateList
@@ -97,6 +101,7 @@ import dev.cofob.design.CfOption
 import dev.cofob.design.CfSelect
 import dev.cofob.design.CfSize
 import dev.cofob.design.CfSlider
+import dev.cofob.design.CfToastAction
 import dev.cofob.design.CfTypography
 import dev.cofob.design.CofobTheme
 import dev.cofob.design.cfHueColors
@@ -251,17 +256,58 @@ private fun boardAction(model: AppModel, board: Board, id: String, rename: () ->
     }
 }
 
+private fun sortMenu(selected: Sort) = CfMenuItem(
+    "sort",
+    "Sort cards",
+    submenu = Sort.entries.map { CfMenuItem("sort:${it.name}", it.label, type = CfMenuItemType.Radio, checked = it == selected) },
+)
+
+private fun sortOf(id: String) = Sort.entries.find { "sort:${it.name}" == id }
+
+/** The button of the filter in the header of a page. */
+@Composable
+private fun FilterButton(filter: LabelFilter) {
+    var open by remember { mutableStateOf(false) }
+    val count = filter.labels.size
+    CfIconButton(
+        { open = true },
+        if (count == 0) "Filter by labels" else "Filter by labels ($count)",
+        variant = if (count == 0) CfButtonVariant.Ghost else CfButtonVariant.Primary,
+    ) { Glyph(R.drawable.ic_funnel, 20.dp) }
+    if (open) FilterDrawer(filter) { open = false }
+}
+
+@Composable
+private fun FilterDrawer(filter: LabelFilter, onDismiss: () -> Unit) {
+    val nav = LocalModel.current.nav
+    val chosen = filter.labels
+    fun toggle(id: Long) {
+        nav.filter = filter.copy(labels = if (id in chosen) chosen - id else chosen + id)
+    }
+    CfDrawer(onDismiss, "Filter by labels", footer = {
+        if (chosen.isNotEmpty()) CfButton({ nav.filter = null }, variant = CfButtonVariant.Ghost) { Text("Show all cards") }
+        CfButton(onDismiss) { Text("Done") }
+    }) {
+        Column(verticalArrangement = Arrangement.spacedBy(CofobTheme.metrics.space1)) {
+            LocalState.current.labels.forEach { label ->
+                CfCheckbox(label.id in chosen, { toggle(label.id) }, Modifier.fillMaxWidth()) { LabelChip(label) }
+            }
+            CfCheckbox(NO_LABEL in chosen, { toggle(NO_LABEL) }, "No labels")
+        }
+    }
+}
+
 /** The columns of lists. Their IDs stay when the server gives the real ones, so that nothing jumps. */
 @Composable
-private fun rememberColumns(lists: List<CardList>): Pair<List<CfBoardColumn>, (String) -> Long> {
+private fun rememberColumns(lists: List<CardList>, filter: LabelFilter): Pair<List<CfBoardColumn>, (String) -> Long> {
     val model = LocalModel.current
     val data = LocalData.current
     val state = data.shown
     val names = remember(data.aliases) { data.aliases.entries.associate { (old, new) -> new to old } }
     fun key(id: Long) = (names[id] ?: id).toString()
-    val columns = remember(state.cards, lists, names, state.labels, state.preferences.hideDone, state.preferences.hideCovers) {
+    val columns = remember(state.cards, lists, filter, names, state.labels, state.preferences.hideDone, state.preferences.hideCovers) {
         lists.map { list ->
-            val cards = state.cardsOf(list).filter { !state.preferences.hideDone || !it.done }
+            val cards = state.visibleCards(list, filter)
             CfBoardColumn(
                 key(list.id),
                 list.name,
@@ -284,20 +330,27 @@ private fun rememberColumns(lists: List<CardList>): Pair<List<CfBoardColumn>, (S
     return columns to { model.repository.resolve(it.toLong()) }
 }
 
+/** The Inbox next to a board shows all its cards, so that they can go there. */
+private fun AppState.visibleCards(list: CardList, filter: LabelFilter?): List<Card> {
+    val own = filter?.takeIf { it.board == list.boardId }
+    return cardsOf(list).filter { (!preferences.hideDone || !it.done) && own?.passes(it) != false }
+}
+
 @Composable
 fun InboxPage() {
     val state = LocalState.current
     val model = LocalModel.current
     val inbox = state.inbox ?: return
-    val (columns, resolve) = rememberColumns(listOf(inbox))
-    CfBoardArea(columns, { move -> model.perform(MoveCard(resolve(move.id), resolve(move.column), move.before?.let(resolve))) }, Modifier.fillMaxSize()) {
+    val filter = model.nav.filterOf(null, state)
+    val (columns, resolve) = rememberColumns(listOf(inbox), filter)
+    CfBoardArea(columns, { move -> model.move(resolve(move.id), resolve(move.column), move.before?.let(resolve)) }, Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
             Column(
                 INBOX.toString(),
                 Modifier.widthIn(max = 576.dp).padding(CofobTheme.metrics.space3),
-                emptyLabel = "Nothing here",
-                header = { ListHeader(inbox) },
-                footer = { NewCard(inbox) },
+                emptyLabel = if (filter.labels.isEmpty()) "Nothing here" else "No cards with these labels",
+                header = { ListHeader(inbox, filter) },
+                footer = { NewCard(inbox, filter) },
             )
         }
     }
@@ -315,7 +368,8 @@ private fun BoardPage(id: Long) {
         return
     }
     val lists = state.listsOf(board.id)
-    val (columns, resolve) = rememberColumns(listOfNotNull(state.inbox) + lists)
+    val filter = model.nav.filterOf(board.id, state)
+    val (columns, resolve) = rememberColumns(listOfNotNull(state.inbox) + lists, filter)
     val settings by model.app.settings.values.collectAsState()
     val motion = CofobTheme.motion
     // The Inbox is next to the board if there is space for both. An open card needs its place. This does not use the width
@@ -326,7 +380,7 @@ private fun BoardPage(id: Long) {
         Backdrop(board, Modifier.fillMaxSize())
         CfBoardArea(
             columns,
-            { move -> model.perform(MoveCard(resolve(move.id), resolve(move.column), move.before?.let(resolve))) },
+            { move -> model.move(resolve(move.id), resolve(move.column), move.before?.let(resolve)) },
             Modifier.fillMaxSize(),
             { move -> model.perform(MoveList(resolve(move.id), move.before?.let(resolve))) },
         ) {
@@ -344,21 +398,21 @@ private fun BoardPage(id: Long) {
                             INBOX.toString(),
                             Modifier.widthIn(max = 304.dp).padding(CofobTheme.metrics.space3),
                             emptyLabel = "Nothing here",
-                            header = { state.inbox?.let { ListHeader(it) } },
-                            footer = { state.inbox?.let { NewCard(it) } },
+                            header = { state.inbox?.let { ListHeader(it, null) } },
+                            footer = { state.inbox?.let { NewCard(it, null) } },
                         )
                         VerticalDivider(Modifier.fillMaxHeight(), color = CofobTheme.colors.border)
                     }
                 }
                 Column(Modifier.weight(1f)) {
-                    BoardHeader(board, canShowInbox = inbox != null)
+                    BoardHeader(board, filter, canShowInbox = inbox != null)
                     Columns(
                         Modifier.weight(1f).fillMaxWidth(),
                         this@CfBoardArea.columns.map { it.id }.filter { it != INBOX.toString() },
                         state.preferences.listWidth.dp.dp,
                         surfaceAlpha = alpha,
-                        header = { column -> lists.find { it.id == resolve(column.id) }?.let { ListHeader(it) } },
-                        footer = { column -> lists.find { it.id == resolve(column.id) }?.let { NewCard(it) } },
+                        header = { column -> lists.find { it.id == resolve(column.id) }?.let { ListHeader(it, filter) } },
+                        footer = { column -> lists.find { it.id == resolve(column.id) }?.let { NewCard(it, filter) } },
                         end = {
                             AddText("Add a list", "Name of the list", Modifier.quiet(board).widthIn(max = 280.dp)) {
                                 model.perform(CreateList(temporaryId(), board.id, it))
@@ -384,7 +438,7 @@ private const val ASIDE = 0.5f
 private const val ASIDE_ALPHA = 0.45f
 
 @Composable
-private fun BoardHeader(board: Board, canShowInbox: Boolean) {
+private fun BoardHeader(board: Board, filter: LabelFilter, canShowInbox: Boolean) {
     val model = LocalModel.current
     val settings by model.app.settings.values.collectAsState()
     val state = LocalState.current
@@ -420,6 +474,7 @@ private fun BoardHeader(board: Board, canShowInbox: Boolean) {
                 { model.nav.board = it.id.toLong() },
             )
         }
+        FilterButton(filter)
         StarButton(board)
         HeaderButton(R.drawable.ic_palette, "Background") { painting = true }
         HeaderButton(R.drawable.ic_search, "Search") { model.nav.search = true }
@@ -515,7 +570,7 @@ private fun Choice(name: String, selected: Boolean, onClick: () -> Unit, onDelet
 }
 
 @Composable
-private fun ListHeader(list: CardList) {
+private fun ListHeader(list: CardList, filter: LabelFilter?) {
     val model = LocalModel.current
     val metrics = CofobTheme.metrics
     val isInbox = list.id == INBOX
@@ -531,44 +586,49 @@ private fun ListHeader(list: CardList) {
         if (list.markCards != Mark.Keep || list.addLabelId != null || list.collectsDone || list.archiveAfterDays != null) {
             Glyph(R.drawable.ic_zap, 14.dp, CofobTheme.colors.textMuted)
         }
-        Text("${list.cardIds.size}", color = CofobTheme.colors.textMuted, style = CfTypography.textSm)
-        if (isInbox) {
-            Box(Modifier.size(metrics.space2))
-        } else {
-            Box {
-                CfIconButton({ open = true }, "Actions for ${list.name}", variant = CfButtonVariant.Ghost, size = CfIconButtonSize.Sm) {
-                    Glyph(R.drawable.ic_ellipsis, 18.dp)
-                }
-                val siblings = LocalState.current.listsOf(list.boardId ?: 0)
-                val index = siblings.indexOfFirst { it.id == list.id }
-                val items = listOf(
-                    CfMenuItem("rename", "Rename"),
-                    colorMenu(list.color),
-                    CfMenuItem("rules", "Automations"),
-                    CfMenuItem("left", "Move left", enabled = index > 0),
-                    CfMenuItem("right", "Move right", enabled = index < siblings.lastIndex),
-                    CfMenuItem("archive", "Archive", destructive = true),
-                )
-                CfDropdownMenu(open, { open = false }, items, { item ->
-                    when (item.id) {
-                        "rename" -> renaming = true
-                        "rules" -> automating = true
-                        "left" -> model.perform(MoveList(list.id, siblings[index - 1].id))
-                        "right" -> model.perform(MoveList(list.id, siblings.getOrNull(index + 2)?.id))
-                        "archive" -> {
-                            val archive = { model.perform(UpdateList(list.id, ListPatch(archived = true))) }
-                            val count = list.cardIds.size
-                            if (count == 0) archive() else model.ask(
-                                "Archive \"${list.name}\"?",
-                                "Its cards ($count) go with it. You can restore the list in the settings.",
-                                "Archive",
-                                archive,
-                            )
-                        }
-                        else -> colorOf(item.id)?.let { model.perform(UpdateList(list.id, ListPatch(color = it))) }
-                    }
-                })
+        if (list.sortCards != Sort.Manual) {
+            Glyph(R.drawable.ic_arrow_up_down, 14.dp, CofobTheme.colors.textMuted, Modifier.semantics { contentDescription = "Sorted: ${list.sortCards.label}" })
+        }
+        val count = if (filter == null || filter.labels.isEmpty()) "" else "${LocalState.current.visibleCards(list, filter).size}/"
+        Text("$count${list.cardIds.size}", color = CofobTheme.colors.textMuted, style = CfTypography.textSm)
+        if (isInbox && filter != null) FilterButton(filter)
+        Box {
+            CfIconButton({ open = true }, "Actions for ${list.name}", variant = CfButtonVariant.Ghost, size = CfIconButtonSize.Sm) {
+                Glyph(R.drawable.ic_ellipsis, 18.dp)
             }
+            val siblings = LocalState.current.listsOf(list.boardId ?: 0)
+            val index = siblings.indexOfFirst { it.id == list.id }
+            val items = if (isInbox) listOf(sortMenu(list.sortCards)) else listOf(
+                CfMenuItem("rename", "Rename"),
+                colorMenu(list.color),
+                sortMenu(list.sortCards),
+                CfMenuItem("rules", "Automations"),
+                CfMenuItem("left", "Move left", enabled = index > 0),
+                CfMenuItem("right", "Move right", enabled = index < siblings.lastIndex),
+                CfMenuItem("archive", "Archive", destructive = true),
+            )
+            CfDropdownMenu(open, { open = false }, items, { item ->
+                when (item.id) {
+                    "rename" -> renaming = true
+                    "rules" -> automating = true
+                    "left" -> model.perform(MoveList(list.id, siblings[index - 1].id))
+                    "right" -> model.perform(MoveList(list.id, siblings.getOrNull(index + 2)?.id))
+                    "archive" -> {
+                        val archive = { model.perform(UpdateList(list.id, ListPatch(archived = true))) }
+                        val count = list.cardIds.size
+                        if (count == 0) archive() else model.ask(
+                            "Archive \"${list.name}\"?",
+                            "Its cards ($count) go with it. You can restore the list in the settings.",
+                            "Archive",
+                            archive,
+                        )
+                    }
+                    else -> {
+                        colorOf(item.id)?.let { model.perform(UpdateList(list.id, ListPatch(color = it))) }
+                        sortOf(item.id)?.let { model.perform(UpdateList(list.id, ListPatch(sortCards = it))) }
+                    }
+                }
+            })
         }
     }
     if (renaming) NameDialog("Rename the list", list.name, { renaming = false }) { model.perform(UpdateList(list.id, ListPatch(name = it))) }
@@ -576,10 +636,15 @@ private fun ListHeader(list: CardList) {
 }
 
 @Composable
-private fun NewCard(list: CardList) {
+private fun NewCard(list: CardList, filter: LabelFilter?) {
     val model = LocalModel.current
+    // The list can give it a label.
+    val labels = LocalState.current.labels.filter { it.id == list.addLabelId }
     AddText("Add a card", "What do you want to do?", Modifier.fillMaxWidth().padding(CofobTheme.metrics.space2)) {
         model.perform(CreateCard(temporaryId(), list.id, it, at = now()))
+        if (filter?.passes(Card(0, list.id, it, labels = labels)) == false) {
+            model.toasts.show("The filter hides the new card", it, action = CfToastAction("Show all cards") { model.nav.filter = null })
+        }
     }
 }
 

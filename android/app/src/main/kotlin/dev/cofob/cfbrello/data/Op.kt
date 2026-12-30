@@ -67,6 +67,7 @@ data class ListPatch(
     val addLabelId: Long? = null,
     val collectsDone: Boolean? = null,
     val archiveAfterDays: Int? = null,
+    val sortCards: Sort? = null,
 )
 
 @Serializable @SerialName("list.update")

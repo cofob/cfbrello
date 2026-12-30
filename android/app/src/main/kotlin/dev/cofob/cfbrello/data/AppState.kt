@@ -23,7 +23,18 @@ data class AppState(
 
     fun listsOf(board: Long) = lists.filter { it.boardId == board }
 
-    fun cardsOf(list: CardList) = list.cardIds.mapNotNull(cards::get)
+    /** The cards in the order of the list. The server has the same orders, but changes on the device come first. */
+    fun cardsOf(list: CardList): List<Card> {
+        val cards = list.cardIds.mapNotNull(cards::get)
+        // Temporary IDs are negative, and their cards are the newest.
+        val byAge = compareBy<Card>({ it.createdAt }, { it.id < 0 }, { it.id })
+        return when (list.sortCards) {
+            Sort.Manual -> cards
+            Sort.Oldest -> cards.sortedWith(byAge)
+            Sort.Newest -> cards.sortedWith(byAge.reversed())
+            Sort.Due -> cards.sortedWith(compareBy(nullsLast()) { it.due })
+        }
+    }
 
     /** The name of the place of a card, for example `Home / Open`. */
     fun placeOf(card: Card): String {

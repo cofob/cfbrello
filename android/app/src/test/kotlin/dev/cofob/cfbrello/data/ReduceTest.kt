@@ -30,6 +30,24 @@ class ReduceTest {
     private fun after(vararg ops: Op) = ops.fold(state, ::reduce).counted()
 
     @Test
+    fun listsSortTheirCards() {
+        val cards = listOf(
+            Card(20, 2, "a", due = "2027-01-05T09:30", createdAt = "2027-01-01T00:00:00Z"),
+            Card(21, 2, "b", createdAt = "2027-01-01T00:00:00Z"),
+            Card(22, 2, "c", due = "2027-01-05", createdAt = "2026-12-01T00:00:00Z"),
+            Card(-5, 2, "new", createdAt = "2027-01-01T00:00:00Z"),
+        )
+        val start = state.copy(cards = cards.associateBy { it.id }).let { state ->
+            state.copy(lists = state.lists.map { if (it.id == 2L) it.copy(cardIds = listOf(21, -5, 20, 22)) else it })
+        }
+        fun order(sort: Sort) = reduce(start, UpdateList(2, ListPatch(sortCards = sort))).let { it.cardsOf(it.list(2)!!) }.map { it.id }
+        assertEquals(listOf(22L, 20L, 21L, -5L), order(Sort.Oldest))
+        assertEquals(listOf(-5L, 21L, 20L, 22L), order(Sort.Newest))
+        assertEquals(listOf(22L, 20L, 21L, -5L), order(Sort.Due))
+        assertEquals(listOf(21L, -5L, 20L, 22L), order(Sort.Manual))
+    }
+
+    @Test
     fun cardsMoveAndFollowTheRulesOfTheirNewList() {
         assertEquals(listOf(21L, 20L, 22L), ids(2, after(MoveCard(20, 2, 22))))
         val moved = after(MoveCard(20, 3, 30))

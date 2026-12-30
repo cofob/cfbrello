@@ -66,6 +66,15 @@ data class Board(
     val dim: Int = 0,
 )
 
+/** The order in which a list shows its cards. */
+@Serializable
+enum class Sort(val label: String) {
+    @SerialName("manual") Manual("By hand"),
+    @SerialName("oldest") Oldest("Oldest first"),
+    @SerialName("newest") Newest("Newest first"),
+    @SerialName("due") Due("By due date"),
+}
+
 /** A list with the order of its cards. */
 @Serializable
 data class CardList(
@@ -78,6 +87,7 @@ data class CardList(
     val addLabelId: Long? = null,
     val collectsDone: Boolean = false,
     val archiveAfterDays: Int? = null,
+    val sortCards: Sort = Sort.Manual,
     val cardIds: List<Long> = emptyList(),
 )
 

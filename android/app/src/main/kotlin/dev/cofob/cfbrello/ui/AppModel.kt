@@ -20,7 +20,9 @@ import dev.cofob.cfbrello.data.BoardPatch
 import dev.cofob.cfbrello.data.Card
 import dev.cofob.cfbrello.data.CardPatch
 import dev.cofob.cfbrello.data.Data
+import dev.cofob.cfbrello.data.MoveCard
 import dev.cofob.cfbrello.data.Op
+import dev.cofob.cfbrello.data.Sort
 import dev.cofob.cfbrello.data.UpdateBoard
 import dev.cofob.cfbrello.data.UpdateCard
 import dev.cofob.design.CfConfirmState
@@ -36,6 +38,14 @@ enum class Page { Inbox, Boards, Planner, Settings }
 /** Text that another app shared, or an empty new card. */
 data class Draft(val title: String = "", val description: String = "")
 
+/** The page of a filter is a board, or null for the Inbox. A card needs one of the labels. */
+data class LabelFilter(val board: Long?, val labels: Set<Long>) {
+    fun passes(card: Card) = labels.isEmpty() || if (card.labels.isEmpty()) NO_LABEL in labels else card.labels.any { it.id in labels }
+}
+
+/** In a filter, this stands for cards without labels. */
+const val NO_LABEL = 0L
+
 /** What the screen shows. The open card is next to or above each page. */
 @Stable
 class Nav(page: Page = Page.Boards, board: Long? = null, card: Long? = null) {
@@ -44,11 +54,24 @@ class Nav(page: Page = Page.Boards, board: Long? = null, card: Long? = null) {
     var card by mutableStateOf(card)
     var search by mutableStateOf(false)
     var draft by mutableStateOf<Draft?>(null)
+    var filter by mutableStateOf<LabelFilter?>(null)
+
+    /** The filter of a page. Deleted labels do not count, or they would hide all cards. */
+    fun filterOf(board: Long?, state: AppState): LabelFilter {
+        val chosen = filter?.takeIf { it.board == board }?.labels.orEmpty()
+        return LabelFilter(board, chosen.filterTo(HashSet()) { id -> id == NO_LABEL || state.labels.any { it.id == id } })
+    }
 
     companion object {
         val Saver = listSaver<Nav, Long>(
-            { listOf(it.page.ordinal.toLong(), it.board ?: 0, it.card ?: 0) },
-            { (page, board, card) -> Nav(Page.entries[page.toInt()], board.takeIf { it != 0L }, card.takeIf { it != 0L }) },
+            { listOf(it.page.ordinal.toLong(), it.board ?: 0, it.card ?: 0, it.filter?.board ?: 0) + it.filter?.labels.orEmpty() },
+            { saved ->
+                val (page, board, card, filtered) = saved
+                Nav(Page.entries[page.toInt()], board.takeIf { it != 0L }, card.takeIf { it != 0L }).apply {
+                    val labels = saved.drop(4).toSet()
+                    if (labels.isNotEmpty()) filter = LabelFilter(filtered.takeIf { it != 0L }, labels)
+                }
+            },
         )
     }
 }
@@ -74,6 +97,17 @@ class AppModel(val app: App, val nav: Nav, val toasts: CfToastState, val confirm
         perform(UpdateCard(card.id, patch, oldDescription = card.description.takeIf { patch.description != null }))
 
     fun update(board: Board, patch: BoardPatch) = perform(UpdateBoard(board.id, patch))
+
+    fun move(card: Long, list: Long, before: Long?) {
+        val state = repository.data.value.shown
+        val target = state.list(list)
+        // A sorted list would put the card back at once.
+        if (target != null && target.sortCards != Sort.Manual && card in target.cardIds) {
+            toasts.show("\"${target.name}\" sorts its cards", "${target.sortCards.label}. You can change this in its menu.")
+        } else {
+            perform(MoveCard(card, list, before))
+        }
+    }
 
     fun archive(card: Card) {
         update(card, CardPatch(archived = true))

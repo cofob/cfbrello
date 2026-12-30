@@ -165,6 +165,8 @@ fun CardTile(card: Card, modifier: Modifier = Modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
             DoneButton(card.done, { model.update(card, CardPatch(done = it)) }, "Done: ${card.title}", Modifier.padding(top = 2.dp))
             DoneText(card.title, card.done, Modifier.weight(1f))
+            // Without a connection, a new card has a temporary ID, which is negative.
+            if (card.id > 0) Text("#${card.id}", color = CofobTheme.colors.textMuted, style = CfTypography.textXs)
         }
         CardFacts(card)
     }
