@@ -83,7 +83,10 @@ impl Backend {
 
     pub async fn clean_up(&self) {
         match self {
-            Self::Server { app, .. } => app.clean_up().await.unwrap(),
+            Self::Server { app, .. } => {
+                app.archive_expired().await.unwrap();
+                app.clean_up().await.unwrap();
+            }
             Self::Worker { url, .. } => {
                 let answer = reqwest::get(format!("{url}/cdn-cgi/local/scheduled")).await.unwrap();
                 assert!(answer.status().is_success());

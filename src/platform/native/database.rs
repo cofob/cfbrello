@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/004_rules.sql"),
     include_str!("../../../migrations/005_google.sql"),
     include_str!("../../../migrations/006_app.sql"),
+    include_str!("../../../migrations/007_archive.sql"),
 ];
 
 /// One connection is enough for one person.

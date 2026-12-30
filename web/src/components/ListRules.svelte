@@ -1,6 +1,6 @@
 <!-- The automations of a list. The server applies them, also to changes from MCP. -->
 <script lang="ts">
-  import { Button, Checkbox, Dialog, Select, Stack } from "@cofob2/design-system-svelte";
+  import { Button, Checkbox, Dialog, NumberField, Select, Stack } from "@cofob2/design-system-svelte";
   import { untrack } from "svelte";
   import { store } from "../lib/store.svelte";
   import type { List, Mark } from "../lib/types";
@@ -10,11 +10,18 @@
   let mark = $state<string>(untrack(() => list.mark_cards));
   let label = $state(untrack(() => String(list.add_label_id ?? 0)));
   let collects = $state(untrack(() => list.collects_done));
+  let archives = $state(untrack(() => list.archive_after_days !== null));
+  let days = $state<number | null>(untrack(() => list.archive_after_days ?? 14));
   const form = $props.id();
 
   async function save(event: Event) {
     event.preventDefault();
-    const patch = { mark_cards: mark as Mark, add_label_id: Number(label), collects_done: collects && mark !== "open" };
+    const patch = {
+      mark_cards: mark as Mark,
+      add_label_id: Number(label),
+      collects_done: collects && mark !== "open",
+      archive_after_days: archives ? (days ?? 14) : 0,
+    };
     if (await store.updateList(list.id, patch)) onClose();
   }
 </script>
@@ -42,6 +49,12 @@
         disabled={mark === "open"}
         bind:checked={() => collects && mark !== "open", (value) => (collects = value)}
       />
+      <Checkbox
+        label="Archive cards automatically"
+        description="A card goes to the archive some days after it came into this list. Cards that are here for longer go in a few minutes."
+        bind:checked={archives}
+      />
+      {#if archives}<NumberField label="Days in this list" bind:value={days} min={1} max={3650} required />{/if}
     </Stack>
   </form>
   {#snippet footer()}

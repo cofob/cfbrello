@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Button, EmptyState, Heading, IconButton } from "@cofob2/design-system-svelte";
-  import { Plus, Star } from "@lucide/svelte";
+  import { Button, EmptyState, Heading, IconButton, Inline } from "@cofob2/design-system-svelte";
+  import { Archive, Plus, Star } from "@lucide/svelte";
   import { scale } from "svelte/transition";
   import BoardDialog from "../components/BoardDialog.svelte";
   import { backdrop, look } from "../lib/backdrop";
   import { ms, shift } from "../lib/motion.svelte";
+  import { go } from "../lib/router.svelte";
   import { store } from "../lib/store.svelte";
 
   let creating = $state(false);
@@ -15,11 +16,16 @@
 <div class="page">
   <header class="page__header">
     <Heading level={1} size="2xl">Boards</Heading>
-    {#if store.boards.length > 0}
-      <Button variant="secondary" onclick={() => (creating = true)}>
-        {#snippet leading()}<Plus aria-hidden="true" />{/snippet}New board
+    <Inline gap="sm">
+      <Button variant="ghost" onclick={() => go("/archive")}>
+        {#snippet leading()}<Archive aria-hidden="true" />{/snippet}Archive
       </Button>
-    {/if}
+      {#if store.boards.length > 0}
+        <Button variant="secondary" onclick={() => (creating = true)}>
+          {#snippet leading()}<Plus aria-hidden="true" />{/snippet}New board
+        </Button>
+      {/if}
+    </Inline>
   </header>
   {#if store.boards.length === 0}
     <EmptyState title="No boards" description="A board has lists, and a list has cards.">

@@ -18,9 +18,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use activity::Updates;
 pub use attachments::NewBlob;
 pub use google::*;
 pub use model::*;
@@ -33,6 +35,27 @@ use crate::{
 
 /// The only list without a board.
 pub const INBOX: i64 = 1;
+
+/// Who changes something.
+#[derive(Clone, Debug)]
+pub struct Actor {
+    /// `ui` for the owner, `mcp:<client>` for an MCP client, or the name of a part of the server.
+    pub name: Arc<str>,
+    /// The approval of an MCP client. Two clients can have the same name.
+    pub grant: Option<i64>,
+}
+
+impl From<&str> for Actor {
+    fn from(name: &str) -> Self {
+        Self { name: name.into(), grant: None }
+    }
+}
+
+impl From<&Actor> for Actor {
+    fn from(actor: &Actor) -> Self {
+        actor.clone()
+    }
+}
 
 /// What one transaction changed. The Inbox is board 0.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -51,7 +74,7 @@ struct Pending {
 #[derive(Clone)]
 pub struct Store {
     db: Db,
-    actor: Arc<str>,
+    actor: Actor,
     pending: Arc<Mutex<Pending>>,
 }
 
@@ -61,7 +84,7 @@ struct Id {
 }
 
 impl Store {
-    pub fn new(db: Db, actor: &str) -> Self {
+    pub fn new(db: Db, actor: impl Into<Actor>) -> Self {
         Self { db, actor: actor.into(), pending: Arc::default() }
     }
 
@@ -97,14 +120,16 @@ impl Store {
     /// Records a change of a board in the history.
     fn log_board(&self, board: Option<i64>, kind: &str, data: Value) {
         self.touch_board(board);
-        let text = data.to_string();
-        self.write(sql!(
-            "INSERT INTO activity (board_id, actor, kind, data) VALUES (?, ?, ?, ?)",
-            board,
-            &*self.actor,
-            kind,
-            text
-        ));
+        self.log("board_id", board, kind, &data);
+    }
+
+    fn log(&self, column: &str, id: Option<i64>, kind: &str, data: &Value) {
+        // The first statement of the transaction added the revision.
+        let query = format!(
+            "INSERT INTO activity ({column}, actor, grant_id, kind, data, revision)
+             VALUES (?, ?, ?, ?, ?, (SELECT max(revision) FROM change))"
+        );
+        self.write(sql!(query, id, &*self.actor.name, self.actor.grant, kind, data.to_string()));
     }
 
     /// Marks a card of a board as changed.
@@ -119,14 +144,7 @@ impl Store {
     /// Records a change of a card in the history.
     fn log_card(&self, card: i64, board: Option<i64>, kind: &str, data: Value) {
         self.touch_card(card, board);
-        let text = data.to_string();
-        self.write(sql!(
-            "INSERT INTO activity (card_id, actor, kind, data) VALUES (?, ?, ?, ?)",
-            card,
-            &*self.actor,
-            kind,
-            text
-        ));
+        self.log("card_id", Some(card), kind, &data);
     }
 
     /// Puts rows before another one, or at the end, in the given order.

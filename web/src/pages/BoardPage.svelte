@@ -7,6 +7,7 @@
   import BoardLook from "../components/BoardLook.svelte";
   import Column from "../components/Column.svelte";
   import { api } from "../lib/api";
+  import { archiveUrl } from "../lib/archive";
   import { isDragged, preview } from "../lib/board-drag.svelte";
   import { ms, shift } from "../lib/motion.svelte";
   import { go } from "../lib/router.svelte";
@@ -57,9 +58,14 @@
         placement="bottom"
         items={[
           { id: "edit", label: "Rename" },
+          { id: "archived", label: "Archived cards" },
           { id: "archive", label: "Archive", destructive: true },
         ]}
-        onSelect={({ id }) => (id === "edit" ? (editing = true) : void store.archiveBoard(board))}
+        onSelect={({ id }) => {
+          if (id === "edit") editing = true;
+          else if (id === "archived") go(archiveUrl(board.id));
+          else void store.archiveBoard(board);
+        }}
       >
         {#snippet trigger({ open, expanded, controls })}
           <IconButton label="Board actions" variant="ghost" size="sm" aria-haspopup="menu" aria-expanded={expanded} aria-controls={controls} onclick={() => open()}>

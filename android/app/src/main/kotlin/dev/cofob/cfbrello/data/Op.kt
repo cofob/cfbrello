@@ -57,7 +57,7 @@ data class CreateList(val id: Long, val boardId: Long, val name: String) : Op {
     override val needs get() = listOf(boardId)
 }
 
-/** 0 removes the label. */
+/** 0 removes the label or the time. */
 @Serializable
 data class ListPatch(
     val name: String? = null,
@@ -66,6 +66,7 @@ data class ListPatch(
     val markCards: Mark? = null,
     val addLabelId: Long? = null,
     val collectsDone: Boolean? = null,
+    val archiveAfterDays: Int? = null,
 )
 
 @Serializable @SerialName("list.update")

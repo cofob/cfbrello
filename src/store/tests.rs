@@ -187,3 +187,95 @@ async fn preferences_have_defaults() {
     app.db.run(sql!(insert, r#"{"accent":"pink","old":1}"#)).await.unwrap();
     assert_eq!(app.store().preferences().await.unwrap().accent, Some(Color::Pink));
 }
+
+/// Makes a card look as if it came into its list some days ago.
+async fn age(app: &App, card: i64, days: i64) {
+    let update = "UPDATE card SET listed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || ? || ' days') WHERE id = ?";
+    app.db.run(sql!(update, days, card)).await.unwrap();
+}
+
+#[tokio::test]
+async fn old_cards_go_to_the_archive() {
+    let (app, _dir) = app();
+    let board = change!(app, create_board("Home", Color::Blue, &["Done".into(), "Other".into()])).unwrap();
+    let lists = app.store().board_with_lists(board).await.unwrap().lists;
+    let (list, other) = (lists[0].list.id, lists[1].list.id);
+    let rule = |days| ListPatch { archive_after_days: Some(days), ..Default::default() };
+    for wrong in [-1, 3651] {
+        assert!(matches!(change!(app, update_list(list, &rule(wrong))), Err(Error::BadRequest(_))));
+    }
+    change!(app, update_list(list, &rule(7))).unwrap();
+    let mut cards = Vec::new();
+    for (title, days) in [("old", 8), ("new", 6), ("edited", 8), ("moved", 8)] {
+        let card = add(&app, list, title).await;
+        age(&app, card, days).await;
+        cards.push(card);
+    }
+    let elsewhere = add(&app, other, "elsewhere").await;
+    age(&app, elsewhere, 100).await;
+    // A change of the text does not start the time again, but a move does.
+    change!(app, update_card(cards[2], &CardPatch { title: Some("edit".into()), ..Default::default() })).unwrap();
+    change!(app, move_card(cards[2], list, Some(cards[0]))).unwrap();
+    change!(app, move_card(cards[3], other, None)).unwrap();
+    change!(app, move_card(cards[3], list, None)).unwrap();
+
+    app.archive_expired().await.unwrap();
+    assert_eq!(titles(&app, list).await, ["new", "moved"]);
+    assert_eq!(titles(&app, other).await, ["elsewhere"]);
+    let history = app.store().card(cards[0]).await.unwrap().history;
+    assert_eq!((&*history[0].actor, &*history[0].kind), ("auto", "archived"));
+    assert_eq!(history[0].data, json!({ "rule": "Done" }));
+    let revision = app.revision().await.unwrap();
+    app.archive_expired().await.unwrap();
+    assert_eq!(app.revision().await.unwrap(), revision);
+
+    // What comes back stays for the whole time again.
+    change!(app, update_card(cards[0], &CardPatch { archived: Some(false), ..Default::default() })).unwrap();
+    for archived in [true, false] {
+        age(&app, cards[1], 100).await;
+        change!(app, update_list(list, &ListPatch { archived: Some(archived), ..Default::default() })).unwrap();
+        app.archive_expired().await.unwrap();
+    }
+    for archived in [true, false] {
+        age(&app, cards[1], 100).await;
+        change!(app, update_board(board, &BoardPatch { archived: Some(archived), ..Default::default() })).unwrap();
+        app.archive_expired().await.unwrap();
+    }
+    assert_eq!(titles(&app, list).await, ["new", "moved", "old"]);
+
+    let copy = change!(app, copy_board(board, "Copy", false)).unwrap();
+    let copy = app.store().board_with_lists(copy).await.unwrap();
+    let days = |name: &str| copy.lists.iter().find(|list| list.list.name == name).unwrap().list.archive_after_days;
+    assert_eq!((days("Done"), days("Other")), (Some(7), None));
+    change!(app, update_list(list, &rule(0))).unwrap();
+    age(&app, cards[1], 100).await;
+    app.archive_expired().await.unwrap();
+    assert_eq!(titles(&app, list).await.len(), 3);
+}
+
+#[test]
+fn old_databases_know_when_cards_came() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    for migration in [
+        include_str!("../../migrations/001_init.sql"),
+        include_str!("../../migrations/002_appearance.sql"),
+        include_str!("../../migrations/003_changes.sql"),
+        include_str!("../../migrations/004_rules.sql"),
+        include_str!("../../migrations/005_google.sql"),
+        include_str!("../../migrations/006_app.sql"),
+    ] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO card (id, list_id, title, position, created_at) VALUES (1, 1, 'a', 0, '2026-01-01T00:00:00Z'),
+           (2, 1, 'b', 1, '2026-01-01T00:00:00Z');
+         INSERT INTO activity (card_id, actor, kind, data, created_at) VALUES
+           (1, 'ui', 'moved', '{}', '2026-02-01T00:00:00Z'), (1, 'ui', 'renamed', '{}', '2026-03-01T00:00:00Z');",
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("../../migrations/007_archive.sql")).unwrap();
+    let listed = |id: i64| -> String {
+        conn.query_row("SELECT listed_at FROM card WHERE id = ?", [id], |row| row.get(0)).unwrap()
+    };
+    assert_eq!((listed(1), listed(2)), ("2026-02-01T00:00:00Z".into(), "2026-01-01T00:00:00Z".into()));
+}

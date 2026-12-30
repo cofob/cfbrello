@@ -15,6 +15,7 @@
   import { planner } from "./lib/planner.svelte";
   import { beforeVisit, boardOf, cardId, cardOf, closeCard, go, query, route } from "./lib/router.svelte";
   import { INBOX, store } from "./lib/store.svelte";
+  import ArchivePage from "./pages/ArchivePage.svelte";
   import BoardPage from "./pages/BoardPage.svelte";
   import BoardsPage from "./pages/BoardsPage.svelte";
   import PlannerPage from "./pages/PlannerPage.svelte";
@@ -32,7 +33,7 @@
   let boardPath = $state("/");
 
   const boardId = $derived(boardOf(route.path));
-  const page = $derived(route.path === "/inbox" ? "inbox" : /^\/(planner|settings)$/.exec(route.path)?.[1] ?? "boards");
+  const page = $derived(route.path === "/inbox" ? "inbox" : /^\/(planner|settings|archive)$/.exec(route.path)?.[1] ?? "boards");
   const card = $derived(cardId());
   /** With an open card, a small screen has no space for the Inbox. */
   const inboxPane = $derived(
@@ -57,6 +58,10 @@
   });
   $effect(() => {
     if (card !== null && store.missing === card) closeCard();
+  });
+  $effect(() => {
+    // The archive was a part of the settings.
+    if (route.path === "/settings" && query().get("tab") === "archive") go("/archive", true);
   });
   const toggleInbox = () => transition(() => (inboxOpen = !inboxOpen), { kind: "inbox" });
   $effect(() => localStorage.setItem("inbox", inboxOpen ? "open" : "closed"));
@@ -147,6 +152,8 @@
         <PlannerPage />
       {:else if page === "settings"}
         <SettingsPage />
+      {:else if page === "archive"}
+        <ArchivePage />
       {:else if page === "inbox"}
         <div class="single">{#if inbox}<Column list={inbox} level={1} />{/if}</div>
       {:else if boardId}

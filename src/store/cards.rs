@@ -4,7 +4,8 @@ use serde_json::json;
 use super::*;
 
 pub(super) const COLUMNS: &str = "c.id, c.list_id, c.title, c.due, c.done_at IS NOT NULL AS done,
-  c.archived_at IS NOT NULL AS archived, c.description <> '' AS has_description, c.cover_attachment_id AS cover,
+  c.archived_at IS NOT NULL AS archived,
+  coalesce(c.archived_at, list.archived_at, board.archived_at) AS archived_at, c.description <> '' AS has_description, c.cover_attachment_id AS cover,
   (SELECT json_group_array(json_object('id', l.id, 'name', l.name, 'color', l.color) ORDER BY l.id)
    FROM card_label cl JOIN label l ON l.id = cl.label_id WHERE cl.card_id = c.id) AS labels,
   (SELECT count(*) FROM checklist_item i JOIN checklist k ON k.id = i.checklist_id
@@ -88,6 +89,48 @@ impl Store {
     pub async fn archived_cards(&self) -> Result<Vec<LocatedCard>> {
         let order = "WHERE c.archived_at IS NOT NULL ORDER BY c.archived_at DESC, c.id DESC LIMIT 500";
         self.db.all(sql!(format!("SELECT {COLUMNS} {TABLES} {order}"))).await
+    }
+
+    /// One page of the archive. With a board or a list, also the cards that are there because their list or board is.
+    pub async fn archive_page(&self, filter: &ArchiveFilter) -> Result<ArchivePage> {
+        const PAGE: usize = 50;
+        let words = filter.q.as_deref().filter(|text| !text.trim().is_empty()).map(fts_query);
+        if words.as_ref().is_some_and(String::is_empty) {
+            return Ok(ArchivePage { cards: Vec::new(), more: false });
+        }
+        let state =
+            if filter.board.is_some() || filter.list.is_some() { "archived_at IS NOT NULL" } else { "archived" };
+        let text =
+            if words.is_some() { "AND c.id IN (SELECT rowid FROM card_fts WHERE card_fts MATCH ?5)" } else { "" };
+        let query = format!(
+            "SELECT * FROM (SELECT {COLUMNS} {TABLES}
+               WHERE (?1 IS NULL OR list.board_id = ?1) AND (?2 IS NULL OR c.list_id = ?2) {text})
+             WHERE {state} ORDER BY archived_at DESC, id DESC LIMIT ?3 OFFSET ?4"
+        );
+        let mut statement = sql!(query, filter.board, filter.list, PAGE + 1, filter.offset.max(0));
+        statement.params.extend(words.map(Into::into));
+        let mut cards: Vec<LocatedCard> = self.db.all(statement).await?;
+        let more = cards.len() > PAGE;
+        cards.truncate(PAGE);
+        Ok(ArchivePage { cards, more })
+    }
+
+    /// Cards that are in their list for longer than the list wants.
+    pub async fn expired_cards(&self) -> Result<Vec<LocatedCard>> {
+        // A long transaction could fail on Cloudflare. The next run takes the others.
+        let query = format!(
+            "SELECT {COLUMNS} {TABLES} WHERE {VISIBLE} AND list.archive_after_days IS NOT NULL AND c.listed_at <=
+             strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || list.archive_after_days || ' days') ORDER BY c.id LIMIT 100"
+        );
+        self.db.all(sql!(query)).await
+    }
+
+    pub async fn archive_expired(&self) -> Result<()> {
+        for LocatedCard { card, list, board_id, .. } in self.expired_cards().await? {
+            self.set_archived("card", card.id, true);
+            self.log_card(card.id, board_id, "archived", json!({ "rule": list }));
+        }
+        Ok(())
     }
 
     /// Cards with a due date from `from` to `to`. Both days are included.
@@ -204,8 +247,9 @@ impl Store {
         let card = self.located_card(id).await?;
         let texts: Texts =
             self.db.one(sql!("SELECT description, created_at, updated_at FROM card WHERE id = ?", id)).await?;
-        let history =
-            "SELECT id, actor, kind, data, created_at FROM activity WHERE card_id = ? ORDER BY id DESC LIMIT 100";
+        // The comments are in the discussion.
+        let history = "SELECT id, actor, kind, data, created_at FROM activity WHERE card_id = ?
+             AND kind NOT IN ('commented', 'comment_edited') ORDER BY id DESC LIMIT 100";
         Ok(CardDetails {
             card,
             description: texts.description,
@@ -287,6 +331,15 @@ impl Store {
         }
         if let Some(labels) = &patch.label_ids {
             self.set_labels(id, labels);
+            let known = self.labels().await?;
+            let names = |ids: &[i64]| {
+                let labels = known.iter().filter(|label| ids.contains(&label.id));
+                labels.map(|label| label.name.as_str()).collect::<Vec<_>>().join(", ")
+            };
+            let from: Vec<i64> = old.labels.iter().map(|label| label.id).collect();
+            if from.iter().any(|id| !labels.contains(id)) || labels.iter().any(|id| !from.contains(id)) {
+                self.log_card(id, board, "labels_changed", json!({ "from": names(&from), "to": names(labels) }));
+            }
         }
         if let Some(done) = patch.done.filter(|&done| done != old.done) {
             self.set_done(id, board, done, None);
@@ -373,7 +426,10 @@ impl Store {
     pub async fn delete_card(&self, id: i64) -> Result<()> {
         let card = self.located_card(id).await?;
         self.touch_card(id, card.board_id);
-        self.delete_archived("card", id, card.card.archived)
+        self.delete_archived("card", id, card.card.archived)?;
+        // The history of the card goes away with it.
+        self.log_board(card.board_id, "card_deleted", json!({ "card": card.card.title, "list": card.list }));
+        Ok(())
     }
 
     pub async fn labels(&self) -> Result<Vec<Label>> {
@@ -430,9 +486,9 @@ impl Store {
             id,
             card,
             body,
-            &*self.actor
+            &*self.actor.name
         ));
-        self.touch_card(card, board);
+        self.log_card(card, board, "commented", json!({ "comment_id": id }));
         Ok(id)
     }
 
@@ -440,13 +496,20 @@ impl Store {
         let body = comment_text(body)?;
         let place = self.place_of_comment(id).await?;
         self.write(sql!(format!("UPDATE comment SET body = ?, edited_at = {NOW} WHERE id = ?"), body, id));
-        self.touch_card(place.card_id, place.board_id);
+        self.log_card(place.card_id, place.board_id, "comment_edited", json!({ "comment_id": id }));
         Ok(())
     }
 
     pub async fn delete_comment(&self, id: i64) -> Result<()> {
         let place = self.place_of_comment(id).await?;
         self.write(sql!("DELETE FROM comment WHERE id = ?", id));
+        // The next comment can get the same ID.
+        self.write(sql!(
+            "DELETE FROM activity WHERE card_id = ? AND kind IN ('commented', 'comment_edited')
+             AND data ->> 'comment_id' = ?",
+            place.card_id,
+            id
+        ));
         self.touch_card(place.card_id, place.board_id);
         Ok(())
     }

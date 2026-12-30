@@ -146,6 +146,9 @@ pub async fn clean_up(app: App) {
     let mut interval = tokio::time::interval(Duration::from_secs(60));
     loop {
         interval.tick().await;
+        if let Err(error) = app.archive_expired().await {
+            tracing::warn!("archiving of old cards failed: {error:?}");
+        }
         if let Err(error) = app.clean_up().await {
             tracing::warn!("clean-up failed: {error:?}");
         }

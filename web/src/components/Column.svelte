@@ -1,8 +1,10 @@
 <script lang="ts">
   import { DropdownMenu, Heading, IconButton, useConfirm } from "@cofob2/design-system-svelte";
   import { Ellipsis, Zap } from "@lucide/svelte";
+  import { archiveUrl } from "../lib/archive";
   import { isDragged } from "../lib/board-drag.svelte";
   import { receive, send, shift } from "../lib/motion.svelte";
+  import { go } from "../lib/router.svelte";
   import { INBOX, store } from "../lib/store.svelte";
   import { colors, type Color, type ListPatch, type ListWithCards } from "../lib/types";
   import AddText from "./AddText.svelte";
@@ -19,7 +21,7 @@
   let editingRules = $state(false);
 
   const patch = (body: ListPatch) => store.updateList(list.id, body);
-  const automated = $derived(list.mark_cards !== "keep" || list.add_label_id !== null || list.collects_done);
+  const automated = $derived(list.mark_cards !== "keep" || list.add_label_id !== null || list.collects_done || list.archive_after_days !== null);
   /** Puts the list before the previous one or after the next one. */
   function moveList(step: -1 | 1) {
     const lists = store.board?.lists ?? [];
@@ -42,6 +44,7 @@
         })),
       },
       { id: "rules", label: "Automations" },
+      { id: "archived", label: "Archived cards" },
       { id: "left", label: "Move left", disabled: lists[0]?.id === list.id },
       { id: "right", label: "Move right", disabled: lists.at(-1)?.id === list.id },
       { id: "archive", label: "Archive", destructive: true },
@@ -51,6 +54,7 @@
   async function select({ id }: { id: string }) {
     if (id === "rename") renaming = true;
     else if (id === "rules") editingRules = true;
+    else if (id === "archived") go(archiveUrl(list.board_id, list.id));
     else if (id === "left") moveList(-1);
     else if (id === "right") moveList(1);
     else if (id === "archive") {
@@ -59,7 +63,7 @@
         count === 0 ||
         (await confirm({
           title: `Archive "${list.name}"?`,
-          description: `Its cards (${count}) go with it. You can restore the list in the settings.`,
+          description: `Its cards (${count}) go with it. You can restore the list from the archive.`,
           confirmLabel: "Archive",
         }));
       if (sure) await patch({ archived: true });

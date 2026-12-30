@@ -57,6 +57,7 @@ pub fn router() -> Router<App> {
         .route("/search", get(search))
         .route("/due", get(due))
         .route("/archive", get(archive))
+        .route("/archive/cards", get(archived_cards))
         .route("/connections", get(oauth::connections))
         .route("/connections/{id}", delete(oauth::disconnect))
 }
@@ -358,6 +359,10 @@ struct DueQuery {
 
 async fn due(State(app): State<App>, Query(query): Query<DueQuery>) -> Answer<Vec<LocatedCard>> {
     Ok(Json(app.store().due_cards(query.from.as_deref(), query.to.as_deref(), query.done).await?))
+}
+
+async fn archived_cards(State(app): State<App>, Query(filter): Query<ArchiveFilter>) -> Answer<ArchivePage> {
+    Ok(Json(app.store().archive_page(&filter).await?))
 }
 
 async fn archive(State(app): State<App>) -> Answer<Value> {

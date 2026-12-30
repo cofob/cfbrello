@@ -15,6 +15,7 @@
       { id: "inbox", label: "Inbox", onSelect: () => go("/inbox") },
       { id: "boards", label: "Boards", shortcut: "b", onSelect: () => go("/") },
       { id: "planner", label: "Planner", shortcut: "p", onSelect: () => go("/planner") },
+      { id: "archive", label: "Archive", onSelect: () => go("/archive") },
       { id: "settings", label: "Settings", onSelect: () => go("/settings") },
     ];
     const boards = store.boards.map((board) => ({

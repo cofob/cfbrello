@@ -2,6 +2,7 @@
 <script lang="ts">
   import { getContextMenuPosition, type MenuPosition } from "@cofob2/design-system-css";
   import { ContextMenu } from "@cofob2/design-system-svelte";
+  import { archiveUrl } from "../lib/archive";
   import { addDays, today } from "../lib/dates";
   import { planner } from "../lib/planner.svelte";
   import { cardId, cardUrl, closeCard, go, route } from "../lib/router.svelte";
@@ -96,6 +97,7 @@
         items: [
           item("star", board.starred ? "Remove the star" : "Star", () => store.updateBoard(board.id, { starred: !board.starred })),
           item("rename", "Rename", () => (renaming = board)),
+          item("archived", "Archived cards", () => go(archiveUrl(board.id))),
           {
             id: "color",
             label: "Color",

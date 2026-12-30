@@ -77,6 +77,7 @@ data class CardList(
     val markCards: Mark = Mark.Keep,
     val addLabelId: Long? = null,
     val collectsDone: Boolean = false,
+    val archiveAfterDays: Int? = null,
     val cardIds: List<Long> = emptyList(),
 )
 

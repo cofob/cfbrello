@@ -22,7 +22,7 @@ const MAX_IMAGE: i64 = 4 * 1024 * 1024;
 /// Who calls a tool.
 pub struct Call {
     pub app: App,
-    pub actor: String,
+    pub actor: Actor,
 }
 
 pub struct Tool {
@@ -49,7 +49,7 @@ impl Tool {
                 "title": self.title,
                 "readOnlyHint": self.read_only,
                 "destructiveHint": hint("destructive"),
-                "idempotentHint": self.read_only || hint("idempotent"),
+                "idempotentHint": (self.read_only && !hint("continues")) || hint("idempotent"),
                 "openWorldHint": hint("open_world"),
             },
         });
@@ -125,6 +125,12 @@ object!(ChangesFilter {
     /// Only changes from this time on, with a time zone, for example `2027-01-31T09:00:00Z`.
     since: Option<String>,
     board_id: Option<i64>,
+    /// 100 if you leave it out, and 500 at most.
+    limit: Option<i64>,
+});
+object!(UpdatesFilter {
+    /// Starts from this time and not from the last call. With a time zone, for example `2027-01-31T09:00:00Z`.
+    since: Option<String>,
     /// 100 if you leave it out, and 500 at most.
     limit: Option<i64>,
 });
@@ -357,6 +363,15 @@ tools! {
         Ok(Changes { changes })
     }
 
+    /// Reads what is new since the last call of this tool, the oldest first: what the owner, other MCP clients, Google, and
+    /// automations changed, with new comments, but not your own changes. Each connection has its own position. The first
+    /// call returns the last 7 days. With `since`, it starts from that time, and later calls continue from there. If
+    /// `more` is true, call it again for the rest.
+    read read_updates("Read updates", continues) = |call, input: UpdatesFilter| -> Updates {
+        let Some(grant) = call.actor.grant else { return Err(Error::NotFound) };
+        call.app.store().read_updates(grant, input.since.as_deref(), input.limit).await
+    }
+
     /// Lists cards by due date, the earliest first.
     read list_due_cards("List due cards") = |call, input: DueRange| -> Cards {
         let store = call.app.store();
@@ -411,7 +426,7 @@ tools! {
     }
 
     /// Renames, recolors, moves, archives, or restores a list, or sets its automations: what happens to cards that come
-    /// into it, and if it takes the done cards of the board.
+    /// into it, if it takes the done cards of the board, and when its cards go to the archive.
     write update_list("Update list", idempotent) = |call, change: ListChange| -> List {
         let id = change.list_id;
         call.app
@@ -528,7 +543,7 @@ tools! {
     /// Changes a comment that this client wrote.
     write update_comment("Update comment", destructive, idempotent) = |call, change: CommentChange| -> Comment {
         let id = change.comment_id;
-        if call.app.store().comment(id).await?.actor != call.actor {
+        if call.app.store().comment(id).await?.actor != *call.actor.name {
             return bad("You can change only your own comments");
         }
         call.app.mutate(&call.actor, async |store| store.update_comment(id, &change.body).await).await?;
@@ -585,7 +600,7 @@ async fn attach(Call { app, actor }: &Call, new: NewFile) -> Result<Attachment> 
 async fn attachment(Call { app, .. }: &Call, id: i64) -> Result<Content> {
     let attachment = app.store().attachment(id).await?;
     let Attachment { name, mime, size, .. } = &attachment;
-    let url = files::download_link(app, "mcp", id).await?;
+    let url = files::download_link(app, &"mcp".into(), id).await?;
     let mut content =
         vec![json!({ "type": "resource_link", "uri": url, "name": name, "mimeType": mime, "size": size })];
     if matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") && *size <= MAX_IMAGE {

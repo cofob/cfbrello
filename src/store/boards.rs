@@ -2,13 +2,13 @@ use serde_json::json;
 
 use super::*;
 
-const BOARD: &str = "SELECT b.id, b.name, b.color, b.starred, b.archived_at IS NOT NULL AS archived,
+const BOARD: &str = "SELECT b.id, b.name, b.color, b.starred, b.archived_at IS NOT NULL AS archived, b.archived_at,
   b.style, b.image_id, b.dim,
   (SELECT count(*) FROM card c JOIN list l ON l.id = c.list_id
    WHERE l.board_id = b.id AND l.archived_at IS NULL AND c.archived_at IS NULL) AS cards
   FROM board b";
 pub(super) const LIST_COLUMNS: &str = "SELECT id, board_id, name, color, archived_at IS NOT NULL AS archived,
-  mark_cards, add_label_id, collects_done";
+  archived_at, mark_cards, add_label_id, collects_done, archive_after_days";
 
 pub(super) fn all(archived: bool) -> Statement {
     let order = "ORDER BY b.starred DESC, b.position, b.id";
@@ -73,8 +73,9 @@ impl Store {
         for ListWithCards { list, cards } in old.lists {
             let copy = self.next_id("list").await?;
             self.write(sql!(
-                "INSERT INTO list (id, board_id, name, color, position, mark_cards, add_label_id, collects_done)
-                 SELECT ?, ?, name, color, position, mark_cards, add_label_id, collects_done FROM list WHERE id = ?",
+                "INSERT INTO list (id, board_id, name, color, position, mark_cards, add_label_id, collects_done,
+                   archive_after_days)
+                 SELECT ?, ?, name, color, position, mark_cards, add_label_id, collects_done, archive_after_days FROM list WHERE id = ?",
                 copy,
                 new,
                 list.id
@@ -124,8 +125,11 @@ impl Store {
 
     /// Deletes a board from the archive with all its lists and cards.
     pub async fn delete_board(&self, id: i64) -> Result<()> {
-        self.delete_archived("board", id, self.board(id).await?.archived)?;
+        let board = self.board(id).await?;
+        self.delete_archived("board", id, board.archived)?;
         self.touch_board(Some(id));
+        // The history of the board goes away with it.
+        self.log_board(None, "board_deleted", json!({ "name": board.name }));
         Ok(())
     }
 
@@ -195,6 +199,12 @@ impl Store {
             let query = "UPDATE list SET collects_done = (id = ?1 AND ?2) WHERE id = ?1 OR (?2 AND board_id = ?3)";
             self.write(sql!(query, id, collects, old.board_id));
         }
+        if let Some(days) = patch.archive_after_days {
+            if !(0..=3650).contains(&days) {
+                return bad("Cards can go to the archive after 1 to 3650 days");
+            }
+            self.write(sql!("UPDATE list SET archive_after_days = nullif(?, 0) WHERE id = ?", days, id));
+        }
         if let Some(archived) = patch.archived.filter(|&archived| archived != old.archived) {
             self.set_archived("list", id, archived);
             if !archived {
@@ -216,7 +226,7 @@ impl Store {
     pub async fn delete_list(&self, id: i64) -> Result<()> {
         let list = self.own_list(id).await?;
         self.delete_archived("list", id, list.archived)?;
-        self.touch_board(list.board_id);
+        self.log_board(list.board_id, "list_deleted", json!({ "list": list.name }));
         Ok(())
     }
 }

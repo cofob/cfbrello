@@ -34,6 +34,7 @@ export interface Board {
   color: Color;
   starred: boolean;
   archived: boolean;
+  archived_at?: string;
   cards: number;
   style: Style;
   image_id: number | null;
@@ -45,13 +46,15 @@ export interface List {
   name: string;
   color: Color;
   archived: boolean;
+  archived_at?: string;
   mark_cards: Mark;
   add_label_id: number | null;
   collects_done: boolean;
+  archive_after_days: number | null;
 }
 export type Mark = "keep" | "done" | "open";
-/** 0 removes the label. */
-export type ListPatch = Partial<Pick<List, "name" | "color" | "archived" | "mark_cards" | "collects_done"> & { add_label_id: number }>;
+/** 0 removes the label or the time. */
+export type ListPatch = Partial<Pick<List, "name" | "color" | "archived" | "mark_cards" | "collects_done"> & { add_label_id: number; archive_after_days: number }>;
 export interface Label {
   id: number;
   name: string;
@@ -76,6 +79,10 @@ export interface LocatedCard extends Card {
   list: string;
   board_id: number | null;
   board: string | null;
+}
+export interface ArchivedCard extends LocatedCard {
+  /** When the card, its list, or its board went to the archive. */
+  archived_at: string;
 }
 export interface SearchHit extends LocatedCard {
   snippet: string;

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
+use reqwest::Method;
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, RoleClient,
     model::{CallToolRequestParams, CallToolResult, ClientConfig, ContentBlock, ProtocolVersion},
@@ -174,7 +175,7 @@ async fn readers_cannot_write() {
     for version in [ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25] {
         let client = connect(&service, false, version).await;
         let tools = client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         let new = json!({ "list_id": 1, "title": "x" }).as_object().unwrap().clone();
         assert!(client.call_tool(CallToolRequestParams::new("create_card").with_arguments(new)).await.is_err());
         assert_eq!(ok(&client, "list_boards", json!({})).await["inbox"]["cards"], json!([]));
@@ -224,4 +225,64 @@ async fn resources_can_be_read_and_watched() {
     service.post(&format!("/api/cards/{card}/comments"), json!({ "body": "x" })).await;
     let event = tokio::time::timeout(Duration::from_secs(5), subscription.next()).await.unwrap();
     assert!(format!("{event:?}").contains(&uri));
+}
+
+#[tokio::test]
+async fn each_connection_reads_its_own_updates() {
+    let service = Service::start().await;
+    let first = connect(&service, true, ProtocolVersion::V_2026_07_28).await;
+    // It has the same name, but it is another connection, and it can only read.
+    let second = connect(&service, false, ProtocolVersion::V_2026_07_28).await;
+    let read = async |client: &Client, input: Value| {
+        let updates = ok(client, "read_updates", input).await;
+        let kinds = updates["changes"].as_array().unwrap().iter();
+        let kinds: Vec<String> = kinds.map(|change| change["kind"].as_str().unwrap().to_owned()).collect();
+        (kinds, updates["more"].as_bool().unwrap())
+    };
+    let nothing = || (Vec::<String>::new(), false);
+    let one = |kind: &str| (vec![kind.to_owned()], false);
+
+    let card = service.card("Task").await;
+    assert_eq!(read(&first, json!({})).await, one("created"));
+    assert_eq!(read(&first, json!({})).await, nothing());
+    ok(&first, "add_comment", json!({ "card_id": card, "body": "mine" })).await;
+    let upload = ok(&first, "create_upload_url", json!({ "card_id": card, "name": "b.png" })).await;
+    json(service.http.put(upload["url"].as_str().unwrap()).body("image").send().await.unwrap()).await;
+    assert_eq!(read(&first, json!({})).await, nothing());
+    let all = ["created", "commented", "attachment_added"].map(str::to_owned).to_vec();
+    assert_eq!(read(&second, json!({})).await, (all, false));
+
+    let comment = service.post(&format!("/api/cards/{card}/comments"), json!({ "body": "Hello" })).await;
+    let updates = ok(&first, "read_updates", json!({})).await;
+    let change = &updates["changes"][0];
+    assert_eq!(
+        (&change["comment"], &change["actor"], &change["card"]),
+        (&json!("Hello"), &json!("ui"), &json!("Task"))
+    );
+    let details = ok(&first, "get_card", json!({ "card_id": card })).await;
+    assert_eq!(details["history"][0]["kind"], "attachment_added");
+    let gone = service.request(Method::DELETE, &format!("/api/comments/{}", comment["id"])).send().await.unwrap();
+    assert!(gone.status().is_success());
+    assert_eq!(read(&second, json!({})).await, nothing());
+
+    // The history of a deleted card goes away and its IDs come again, but nothing new gets lost.
+    let label = service.post("/api/labels", json!({ "name": "Bug", "color": "red" })).await["id"].clone();
+    for body in [json!({ "label_ids": [label] }), json!({ "archived": true })] {
+        json(service.request(Method::PATCH, &format!("/api/cards/{card}")).json(&body).send().await.unwrap()).await;
+    }
+    let both = ["labels_changed", "archived"].map(str::to_owned).to_vec();
+    assert_eq!(read(&first, json!({})).await, (both, false));
+    service.request(Method::DELETE, &format!("/api/cards/{card}")).send().await.unwrap();
+    assert_eq!(read(&first, json!({})).await, one("card_deleted"));
+    for title in ["a", "b", "c"] {
+        service.card(title).await;
+    }
+    assert_eq!(read(&first, json!({ "limit": 2 })).await, (vec!["created".to_owned(); 2], true));
+    assert_eq!(read(&first, json!({ "limit": 2 })).await, one("created"));
+    assert_eq!(read(&first, json!({})).await, nothing());
+
+    let since = json!({ "since": "2020-01-01T03:00:00+03:00", "limit": 1 });
+    assert_eq!(read(&first, since).await, (vec!["card_deleted".to_owned()], true));
+    assert_eq!(read(&first, json!({})).await.0.len(), 3);
+    assert_eq!(call(&first, "read_updates", json!({ "since": "yesterday" })).await.is_error, Some(true));
 }

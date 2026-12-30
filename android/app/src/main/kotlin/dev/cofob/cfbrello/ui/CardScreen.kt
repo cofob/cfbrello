@@ -528,6 +528,7 @@ private fun Attachments(card: Card) {
 private fun actor(name: String) = when (name) {
     "ui" -> "You"
     "google" -> "Google"
+    "auto" -> "Automation"
     else -> name.removePrefix("mcp:")
 }
 
@@ -619,6 +620,7 @@ internal fun describe(activity: Activity, due: (String) -> String): String {
         "renamed" -> "renamed the card from \"${data["from"]}\""
         "described" -> "changed the description"
         "due_changed" -> data["to"]?.let { "set the due date to ${due(it)}" } ?: "removed the due date"
+        "labels_changed" -> data["to"]?.ifEmpty { null }?.let { "set the labels to $it" } ?: "removed the labels"
         "moved" -> "moved the card from ${data["from"]} to ${data["to"]}"
         "done" -> "marked the card as done"
         "reopened" -> "opened the card again"

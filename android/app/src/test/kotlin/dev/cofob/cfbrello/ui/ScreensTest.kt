@@ -39,6 +39,7 @@ import dev.cofob.design.CfColorMode
 import java.time.LocalDate
 import java.time.LocalTime
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -154,6 +155,20 @@ class ScreensTest {
         picture("dark-board")
         rule.onNodeWithText("Buy a tent for two people").performClick()
         picture("dark-card")
+    }
+
+    @Test
+    fun listsArchiveOldCards() {
+        show()
+        rule.onNodeWithText("Summer trip").performClick()
+        rule.onNodeWithContentDescription("Actions for To do").performClick()
+        rule.onNodeWithText("Automations").performClick()
+        rule.onNodeWithText("Archive cards automatically").performClick()
+        rule.onNodeWithText("Days in this list").assertExists()
+        picture("list-rules")
+        rule.onNodeWithText("Save").performClick()
+        rule.waitForIdle()
+        assertEquals(14, app.repository.data.value.shown.lists.first { it.name == "To do" }.archiveAfterDays)
     }
 
     @Test

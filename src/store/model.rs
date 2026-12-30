@@ -32,6 +32,9 @@ pub struct Board {
     pub starred: bool,
     #[serde(deserialize_with = "flag")]
     pub archived: bool,
+    /// When it went to the archive. UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
     /// Number of cards that are not archived.
     pub cards: i64,
     pub style: Style,
@@ -50,6 +53,9 @@ pub struct List {
     pub color: Color,
     #[serde(deserialize_with = "flag")]
     pub archived: bool,
+    /// When it went to the archive. UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
     /// Marks each card that comes into the list as done or as open.
     pub mark_cards: Mark,
     /// Each card that comes into the list gets this label.
@@ -57,6 +63,8 @@ pub struct List {
     /// Cards of the board move to this list when they are marked as done.
     #[serde(deserialize_with = "flag")]
     pub collects_done: bool,
+    /// A card goes to the archive when it is in the list for this number of days.
+    pub archive_after_days: Option<i64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -92,6 +100,9 @@ pub struct Card {
     pub done: bool,
     #[serde(deserialize_with = "flag")]
     pub archived: bool,
+    /// When it, its list, or its board went to the archive. UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
     #[serde(deserialize_with = "json_text")]
     pub labels: Vec<Label>,
     #[serde(deserialize_with = "flag")]
@@ -191,10 +202,28 @@ pub struct Activity {
     pub created_at: String,
 }
 
+/// Archived cards, the newest first.
+#[derive(Debug, Serialize)]
+pub struct ArchivePage {
+    pub cards: Vec<LocatedCard>,
+    /// There are older ones.
+    pub more: bool,
+}
+
+/// Which archived cards to show.
+#[derive(Debug, Default, Deserialize)]
+pub struct ArchiveFilter {
+    pub q: Option<String>,
+    pub board: Option<i64>,
+    pub list: Option<i64>,
+    #[serde(default)]
+    pub offset: i64,
+}
+
 /// A change of a card or a board.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Event {
-    /// `ui` for the owner, `mcp:<client>` for an MCP client.
+    /// `ui` for the owner, `mcp:<client>` for an MCP client, `google` for Google, `auto` for a rule that waits.
     pub actor: String,
     pub kind: String,
     #[serde(deserialize_with = "json_text")]
@@ -207,6 +236,9 @@ pub struct Event {
     /// Null for the Inbox.
     pub board_id: Option<i64>,
     pub board: Option<String>,
+    /// The text of a new or edited comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 /// Only cards that match all given fields.
@@ -300,6 +332,9 @@ pub struct ListPatch {
     pub add_label_id: Option<i64>,
     /// Automation: cards of the board move to this list when they are marked as done. Only one list can do this.
     pub collects_done: Option<bool>,
+    /// Automation: a card goes to the archive when it is in the list for this number of days, 1 to 3650. Cards that are
+    /// already there for longer go at once. 0 removes the rule.
+    pub archive_after_days: Option<i64>,
 }
 
 /// Fields to change. Fields that are left out stay as they are.

@@ -7,7 +7,7 @@ A kanban board for one person, with an MCP server for your agents. It is one sta
   <img src="docs/board.webp" alt="A board with three lists, and the Inbox next to it">
 </picture>
 
-Boards, an Inbox, a planner, checklists, attachments, search, automations, and live updates. It is also an app for phones.
+Boards, an Inbox, a planner, checklists, attachments, search, automations, an archive, and live updates. It is also an app for phones.
 
 ![An open card next to the board](docs/card.webp)
 
@@ -65,6 +65,10 @@ npm run migrate               # for an update, run this before the deployment
 
 Sign in to see your ID, add it to `.env` as `CFBRELLO_OWNER_SUB`, and deploy again. Files can have up to 95 MB, and large ones need the Paid plan.
 
+## Archive
+
+In the automations of a list, set after how many days its cards go to the archive. The time starts when a card comes into the list. The archive has a search and filters, and you can restore or delete things there.
+
 ## Google Calendar and Google Tasks
 
 Cards with a time are events in the calendar `cfbrello`, and cards with only a date are tasks. Changes go in both directions, new tasks come into the Inbox, and the planner shows your other calendars.
@@ -74,6 +78,8 @@ In Google Cloud, enable the Calendar API and the Tasks API, and create an OAuth 
 ## MCP
 
 Add `https://<host>/mcp` to your client and approve it in the browser. Agents can archive boards, lists, and cards, but they cannot delete them.
+
+`read_updates` returns what others changed since the last call, or since a given time. Each connection has its own position, so chats that use the same connection share it.
 
 ## Develop
 

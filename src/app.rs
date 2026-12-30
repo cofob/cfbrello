@@ -13,11 +13,13 @@ use crate::{
     error::{Error, Result, bad},
     platform::{Blobs, Cache, Http, Signal},
     secret,
-    store::{Attachment, Image, NewBlob, Store},
+    store::{Actor, Attachment, Image, NewBlob, Store},
 };
 
 /// The actor of changes in the browser.
 pub const OWNER: &str = "ui";
+/// The actor of changes that a rule makes after some time.
+const AUTO: &str = "auto";
 const DAY: i64 = 24 * 60 * 60;
 
 pub struct State {
@@ -74,14 +76,15 @@ impl App {
 
     /// Changes the boards in one transaction. If another change comes between the reads and the writes of `change`,
     /// nothing is stored, and `change` runs again.
-    pub async fn mutate<T, F>(&self, actor: &str, change: impl Fn(Store) -> F) -> Result<T>
+    pub async fn mutate<T, F>(&self, actor: impl Into<Actor>, change: impl Fn(Store) -> F) -> Result<T>
     where
         F: Future<Output = Result<T>>,
     {
+        let actor = actor.into();
         let mut attempts = 0;
         loop {
             let revision = self.revision().await? + 1;
-            let store = Store::new(self.db.clone(), actor);
+            let store = Store::new(self.db.clone(), &actor);
             let value = change(store.clone()).await?;
             let (writes, changed) = store.finish();
             let mut statements =
@@ -99,7 +102,7 @@ impl App {
     }
 
     /// Creates a row and returns its ID. A second request with the same key creates nothing.
-    pub async fn create<F>(&self, actor: &str, key: &RequestKey, change: impl Fn(Store) -> F) -> Result<i64>
+    pub async fn create<F>(&self, actor: impl Into<Actor>, key: &RequestKey, change: impl Fn(Store) -> F) -> Result<i64>
     where
         F: Future<Output = Result<i64>>,
     {
@@ -122,7 +125,7 @@ impl App {
     /// Stores a file and adds it to a card.
     pub async fn attach(
         &self,
-        actor: &str,
+        actor: impl Into<Actor>,
         key: &RequestKey,
         card: i64,
         name: &str,
@@ -163,6 +166,15 @@ impl App {
         self.db.run(sql!("INSERT INTO dead_blob (key, delete_after) VALUES (?, unixepoch() + ?)", key, DAY)).await?;
         let size = self.blobs.put(&key, content, self.config.max_upload()).await? as i64;
         Ok(NewBlob { key, mime, size })
+    }
+
+    /// Archives cards that are in their list for longer than the list wants.
+    pub async fn archive_expired(&self) -> Result<()> {
+        // Each change has a revision, also an empty one, so without such cards there is no change.
+        if self.store().expired_cards().await?.is_empty() {
+            return Ok(());
+        }
+        self.mutate(AUTO, async |store| store.archive_expired().await).await
     }
 
     /// Deletes blobs that nothing uses, and rows that are too old.

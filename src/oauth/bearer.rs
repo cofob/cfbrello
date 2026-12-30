@@ -12,6 +12,7 @@ use crate::{
     db::{flag, sql},
     error::Result,
     secret,
+    store::Actor,
 };
 
 /// The approval behind a request of an MCP client.
@@ -19,7 +20,7 @@ use crate::{
 pub struct Access {
     pub grant: i64,
     /// `mcp:<client>`, for the history.
-    pub actor: String,
+    pub actor: Actor,
     pub write: bool,
 }
 
@@ -79,7 +80,7 @@ async fn access(app: &App, hash: &str) -> Result<Option<Access>> {
     if found.stale {
         app.db.run(sql!("UPDATE oauth_grant SET last_used_at = unixepoch() WHERE id = ?", found.id)).await?;
     }
-    let actor = format!("mcp:{}", found.name);
+    let actor = Actor { name: format!("mcp:{}", found.name).into(), grant: Some(found.id) };
     Ok(Some(Access { grant: found.id, actor, write: found.scope == READ_WRITE }))
 }
 

@@ -16,7 +16,7 @@ use crate::{
     db::sql,
     error::{Error, Result},
     secret,
-    store::{Attachment, Image},
+    store::{Actor, Attachment, Image},
 };
 
 const TICKET_SECONDS: i64 = 10 * 60;
@@ -129,27 +129,29 @@ fn parse_range(value: &str, size: u64) -> Option<std::ops::Range<u64>> {
 }
 
 /// A link that uploads one file to a card. It works one time and without a session.
-pub async fn upload_link(app: &App, actor: &str, card: i64, name: Option<String>) -> Result<String> {
+pub async fn upload_link(app: &App, actor: &Actor, card: i64, name: Option<String>) -> Result<String> {
     app.store().located_card(card).await?;
     link(app, actor, Some(card), None, name).await
 }
 
 /// A link that downloads an attachment without a session.
-pub async fn download_link(app: &App, actor: &str, attachment: i64) -> Result<String> {
+pub async fn download_link(app: &App, actor: &Actor, attachment: i64) -> Result<String> {
     link(app, actor, None, Some(attachment), None).await
 }
 
 async fn link(
     app: &App,
-    actor: &str,
+    actor: &Actor,
     card: Option<i64>,
     attachment: Option<i64>,
     name: Option<String>,
 ) -> Result<String> {
     let token = secret::random();
-    let insert = "INSERT INTO ticket (hash, card_id, attachment_id, name, actor, expires_at)
-        VALUES (?, ?, ?, ?, ?, unixepoch() + ?)";
-    app.db.run(sql!(insert, secret::hash(&token), card, attachment, name, actor, TICKET_SECONDS)).await?;
+    let insert = "INSERT INTO ticket (hash, card_id, attachment_id, name, actor, grant_id, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, unixepoch() + ?)";
+    let Actor { name: actor, grant } = actor;
+    let insert = sql!(insert, secret::hash(&token), card, attachment, name, &**actor, grant, TICKET_SECONDS);
+    app.db.run(insert).await?;
     Ok(format!("{}/t/{token}", app.config.origin()))
 }
 
@@ -181,14 +183,14 @@ pub async fn ticket_upload(
         card_id: i64,
         name: Option<String>,
         actor: String,
+        grant_id: Option<i64>,
     }
     let delete = "DELETE FROM ticket WHERE hash = ? AND card_id IS NOT NULL AND expires_at > unixepoch()
-        RETURNING card_id, name, actor";
+        RETURNING card_id, name, actor, grant_id";
     let ticket: Ticket = app.db.one(sql!(delete, secret::hash(&token))).await?;
     let name = ticket.name.or(query.name).unwrap_or_else(|| "file".into());
-    Ok(Json(
-        app.attach(&ticket.actor, &RequestKey::default(), ticket.card_id, &name, mime(&headers), content(body)).await?,
-    ))
+    let actor = Actor { name: ticket.actor.into(), grant: ticket.grant_id };
+    Ok(Json(app.attach(actor, &RequestKey::default(), ticket.card_id, &name, mime(&headers), content(body)).await?))
 }
 
 /// The whole content of a small file.

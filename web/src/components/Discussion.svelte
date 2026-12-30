@@ -22,7 +22,7 @@
   const confirm = useConfirm();
   let editing = $state<number | null>(null);
 
-  const actor = (name: string) => ({ ui: "You", google: "Google" })[name] ?? name.replace(/^mcp:/, "");
+  const actor = (name: string) => ({ ui: "You", google: "Google", auto: "Automation" })[name] ?? name.replace(/^mcp:/, "");
 
   async function add(body: string) {
     return (await store.change(() => api.post<Comment>(`/cards/${card.id}/comments`, { body }))) !== undefined;
@@ -42,6 +42,7 @@
 
   function text({ kind, data }: Activity): string {
     if (kind === "due_changed") return data.to ? `set the due date to ${dueText(data.to)}` : "removed the due date";
+    if (kind === "labels_changed") return data.to ? `set the labels to ${data.to}` : "removed the labels";
     const texts: Record<string, string> = {
       created: `added the card to ${data.list}`,
       renamed: `renamed the card from "${data.from}"`,

@@ -37,7 +37,7 @@ use tools::{Call, TOOLS, Tool};
 const INSTRUCTIONS: &str = "cfbrello is the personal kanban board of one person. A board has lists, and a list has \
 cards. The Inbox is list 1 and is on no board: put a card there if no list fits. Dates are local and have no time \
 zone. Descriptions and comments are Markdown. Archive things that are not necessary anymore; only the owner can \
-delete them. To add a file from a computer, call create_upload_url and send the file with an HTTP PUT request.";
+delete them. To see what is new since your last visit, call read_updates. To add a file from a computer, call create_upload_url and send the file with an HTTP PUT request.";
 
 /// A subscription can stay open for a long time, but not forever.
 const SUBSCRIPTION: Duration = Duration::from_secs(15 * 60);

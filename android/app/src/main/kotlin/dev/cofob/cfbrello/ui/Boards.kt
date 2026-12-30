@@ -82,6 +82,7 @@ import dev.cofob.design.CfIconButtonSize
 import dev.cofob.design.CfMenuEntry
 import dev.cofob.design.CfMenuItem
 import dev.cofob.design.CfMenuItemType
+import dev.cofob.design.CfNumberField
 import dev.cofob.design.CfOption
 import dev.cofob.design.CfSelect
 import dev.cofob.design.CfSize
@@ -487,7 +488,7 @@ private fun ListHeader(list: CardList) {
         Alignment.CenterVertically,
     ) {
         CfHeading(list.name, Modifier.weight(1f), 2, CfHeadingSize.Sm, maxLines = 2)
-        if (list.markCards != Mark.Keep || list.addLabelId != null || list.collectsDone) {
+        if (list.markCards != Mark.Keep || list.addLabelId != null || list.collectsDone || list.archiveAfterDays != null) {
             Glyph(R.drawable.ic_zap, 14.dp, CofobTheme.colors.textMuted)
         }
         Text("${list.cardIds.size}", color = CofobTheme.colors.textMuted, style = CfTypography.textSm)
@@ -550,10 +551,18 @@ private fun ListRules(list: CardList, onDismiss: () -> Unit) {
     var mark by remember { mutableStateOf(list.markCards) }
     var label by remember { mutableStateOf(list.addLabelId ?: 0) }
     var collects by remember { mutableStateOf(list.collectsDone) }
+    var archives by remember { mutableStateOf(list.archiveAfterDays != null) }
+    var days by remember { mutableStateOf<Double?>((list.archiveAfterDays ?: 14).toDouble()) }
     CfDialog(onDismiss, "Automations of \"${list.name}\"", size = CfSize.Sm, footer = {
         CfButton(onDismiss, variant = CfButtonVariant.Secondary) { Text("Cancel") }
         CfButton({
-            model.perform(UpdateList(list.id, ListPatch(markCards = mark, addLabelId = label, collectsDone = collects && mark != Mark.Open)))
+            val patch = ListPatch(
+                markCards = mark,
+                addLabelId = label,
+                collectsDone = collects && mark != Mark.Open,
+                archiveAfterDays = if (archives) days?.toInt()?.coerceIn(1, 3650) ?: 14 else 0,
+            )
+            model.perform(UpdateList(list.id, patch))
             onDismiss()
         }) { Text("Save") }
     }) {
@@ -579,6 +588,15 @@ private fun ListRules(list: CardList, onDismiss: () -> Unit) {
                 enabled = mark != Mark.Open,
                 description = "A card of this board comes here when it is marked as done. Only one list can do this.",
             )
+            CfCheckbox(
+                archives,
+                { archives = it },
+                "Archive cards automatically",
+                description = "A card goes to the archive some days after it came into this list. Cards that are here for longer go in a few minutes.",
+            )
+            if (archives) {
+                CfNumberField(days, { days = it }, Modifier.fillMaxWidth(), label = "Days in this list", min = 1.0, max = 3650.0, maxFractionDigits = 0)
+            }
         }
     }
 }

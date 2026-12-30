@@ -35,6 +35,14 @@ export function addDays(day: string, count: number): string {
 
 export const dayTitle = (day: string) => longDate.format(new Date(`${day}T12:00`));
 
+/** A day that is over: "Today", "Yesterday", or its date. */
+export function pastDay(day: string): string {
+  const now = today();
+  if (day === now) return "Today";
+  if (day === addDays(now, -1)) return "Yesterday";
+  return (day.slice(0, 4) === now.slice(0, 4) ? date : dateWithYear).format(new Date(`${day}T12:00`));
+}
+
 export function dueText(due: string): string {
   const [day = "", clock] = due.split("T");
   const now = today();

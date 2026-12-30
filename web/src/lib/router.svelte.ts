@@ -16,7 +16,7 @@ let prepare: Prepare = async () => () => {};
 export const beforeVisit = (next: Prepare) => void (prepare = next);
 
 /** The order of the pages in the navigation. */
-const rank = (path: string) => ["/inbox", "/", "/b", "/planner", "/settings"].findIndex((page) => path === page || (page === "/b" && boardOf(path)));
+const rank = (path: string) => ["/inbox", "/", "/b", "/archive", "/planner", "/settings"].findIndex((page) => path === page || (page === "/b" && boardOf(path)));
 
 /** An element that the person can see now. */
 function visible(selector: string): Element | null {
@@ -66,12 +66,28 @@ export function go(url: string, replace = false) {
   void show();
 }
 
-export const cardUrl = (id: number) => `${route.path}?card=${id}`;
+/** This page with other fields in the query. An empty value removes the field. */
+function withQuery(fields: Record<string, string>): string {
+  const next = new URLSearchParams(route.query);
+  for (const [name, value] of Object.entries(fields)) {
+    if (value) next.set(name, value);
+    else next.delete(name);
+  }
+  return route.path + (next.size > 0 ? `?${next}` : "");
+}
+
+/** Changes the filters of a page. This is not a visit, so it has no animation and no entry in the history. */
+export function setQuery(fields: Record<string, string>) {
+  history.replaceState(history.state, "", withQuery(fields));
+  route.query = location.search;
+}
+
+export const cardUrl = (id: number) => withQuery({ card: String(id) });
 
 /** Goes back, so that the back button of a phone does not open the card again. */
 export function closeCard() {
   if (history.state?.inside) history.back();
-  else go(route.path, true);
+  else go(withQuery({ card: "" }), true);
 }
 
 // A swipe to go back has its own animation in some browsers.

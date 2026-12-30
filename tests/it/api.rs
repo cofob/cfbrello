@@ -308,3 +308,39 @@ async fn repeated_requests_create_nothing_twice() {
     let cards = service.get("/api/inbox").await["cards"].clone();
     assert_eq!(cards.as_array().unwrap().iter().filter(|card| card["title"] == "At once").count(), 1);
 }
+
+#[tokio::test]
+async fn the_archive_has_pages_and_filters() {
+    let service = Service::start().await;
+    let patch = async |path: String, body: Value| {
+        json(service.request(Method::PATCH, &path).json(&body).send().await.unwrap()).await
+    };
+    let board = service.post("/api/boards", json!({ "name": "Home", "color": "blue", "lists": ["A", "B"] })).await;
+    let lists = service.get(&format!("/api/boards/{}", board["id"])).await["lists"].clone();
+    let (a, b) = (lists[0]["id"].clone(), lists[1]["id"].clone());
+    for index in 0..52 {
+        let card = service.post("/api/cards", json!({ "list_id": a, "title": format!("Card {index}") })).await;
+        patch(format!("/api/cards/{}", card["id"]), json!({ "archived": true })).await;
+    }
+    let milk = service.card("Buy milk").await;
+    patch(format!("/api/cards/{milk}"), json!({ "archived": true })).await;
+    service.post("/api/cards", json!({ "list_id": b, "title": "Inside" })).await;
+
+    let page = async |query: String| {
+        let page = service.get(&format!("/api/archive/cards?{query}")).await;
+        let cards = page["cards"].as_array().unwrap().clone();
+        assert!(cards.iter().all(|card| card["archived_at"].is_string()));
+        (cards.len(), cards.first().map(|card| card["title"].clone()), page["more"].as_bool().unwrap())
+    };
+    assert_eq!(page(String::new()).await, (50, Some(json!("Buy milk")), true));
+    assert_eq!(page("offset=50".into()).await, (3, Some(json!("Card 2")), false));
+    assert_eq!(page("q=mil".into()).await, (1, Some(json!("Buy milk")), false));
+    assert_eq!(page(format!("q=mil&board={}", board["id"])).await, (0, None, false));
+    assert_eq!(page("q=*".into()).await, (0, None, false));
+    assert_eq!(page(format!("list={b}")).await, (0, None, false));
+    // The cards of an archived list are in the archive only as a part of it.
+    patch(format!("/api/lists/{b}"), json!({ "archived": true })).await;
+    assert_eq!(page(format!("list={b}")).await, (1, Some(json!("Inside")), false));
+    assert_eq!(page("q=inside".into()).await, (0, None, false));
+    assert!(service.get("/api/archive").await["lists"][0]["archived_at"].is_string());
+}
