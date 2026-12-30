@@ -39,7 +39,7 @@ pub fn router() -> Router<App> {
         .route("/lists/{id}", patch(update_list).delete(delete_list))
         .route("/lists/{id}/move", post(move_list))
         .route("/inbox", get(inbox))
-        .route("/cards", post(create_card))
+        .route("/cards", get(cards).post(create_card))
         .route("/cards/{id}", get(card).patch(update_card).delete(delete_card))
         .route("/cards/{id}/move", post(move_card))
         .route("/cards/{id}/checklists", post(create_checklist))
@@ -212,6 +212,17 @@ async fn move_list(State(app): State<App>, Path(id): Path<i64>, Json(to): Json<B
 
 async fn inbox(State(app): State<App>) -> Answer<ListWithCards> {
     Ok(Json(app.store().inbox().await?))
+}
+
+#[derive(Deserialize)]
+struct CardIds {
+    ids: String,
+}
+
+/// The cards that a text mentions. IDs without a card are left out.
+async fn cards(State(app): State<App>, Query(query): Query<CardIds>) -> Answer<Vec<LocatedCard>> {
+    let ids: Vec<i64> = query.ids.split(',').filter_map(|id| id.parse().ok()).take(200).collect();
+    Ok(Json(app.store().located_cards(&ids).await?))
 }
 
 async fn create_card(State(app): State<App>, key: RequestKey, Json(new): Json<NewCard>) -> Answer<LocatedCard> {

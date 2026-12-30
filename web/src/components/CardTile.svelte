@@ -18,6 +18,7 @@
   <div class="tile__title">
     <DoneButton {card} />
     <span><a class="cf-board__link" href={cardUrl(card.id)} draggable="false">{card.title}</a></span>
+    <small class="tile__id">#{card.id}</small>
   </div>
   {#if card.due || card.has_description || card.checklist_total || card.comments || card.attachments}
     <div class="tile__facts">

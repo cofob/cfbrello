@@ -93,7 +93,7 @@ impl Store {
                 sql!(KNOWN),
                 boards::all(false),
                 sql!(format!(
-                    "{}, (SELECT json_group_array(c.id ORDER BY c.position, c.id) FROM card c
+                    "{}, (SELECT json_group_array(c.id ORDER BY {ORDER}) FROM card c
                       WHERE c.list_id = list.id AND c.archived_at IS NULL) AS card_ids
                      FROM list WHERE archived_at IS NULL
                      AND NOT EXISTS (SELECT 1 FROM board WHERE id = list.board_id AND archived_at IS NOT NULL)

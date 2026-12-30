@@ -1,15 +1,18 @@
 <script lang="ts">
   import { Button, Spinner } from "@cofob2/design-system-svelte";
-  import { Markdown } from "@cofob2/design-system-markdown/svelte";
+  import type { RichTextEditorController } from "@cofob2/design-system-editor";
   import { onDestroy, untrack } from "svelte";
   import { fileUrl } from "../lib/api";
   import { store } from "../lib/store.svelte";
   import type { CardDetails } from "../lib/types";
   import { uploads } from "../lib/uploads.svelte";
+  import CardText from "./CardText.svelte";
+  import EditorMentions from "./EditorMentions.svelte";
 
   let { card }: { card: CardDetails } = $props();
 
   let editing = $state(false);
+  let controller = $state.raw<RichTextEditorController>();
   let text = $state(untrack(() => card.description));
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -64,8 +67,9 @@
         label=""
         size="sm"
         minHeight="8rem"
-        placeholder="Notes, links, code, tables"
+        placeholder="Notes, links, code, tables, # for cards"
         value={text}
+        bind:editor={controller}
         onValueChange={change}
         onReady={(controller) => controller.focus()}
         onImageUpload={async (file) => {
@@ -73,6 +77,7 @@
           return { src: fileUrl(attachment), alt: attachment.name };
         }}
       />
+      {#if controller}<EditorMentions editor={controller} card={card.id} />{/if}
       <Button size="sm" onclick={finish}>Done</Button>
     </div>
   {/await}
@@ -80,7 +85,7 @@
   <!-- The button below does the same for the keyboard. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="description" onclick={edit}>
-    <Markdown source={card.description} size="full" headingOffset={2} externalLinks="new-tab" breaks />
+    <CardText source={card.description} />
   </div>
   <Button variant="ghost" size="sm" onclick={() => (editing = true)}>Edit description</Button>
 {:else}

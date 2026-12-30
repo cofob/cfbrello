@@ -3,6 +3,7 @@ import { api, ApiError } from "./api";
 import { applyAppearance } from "./appearance";
 import { transition } from "./motion.svelte";
 import { boardOf, cardOf, go } from "./router.svelte";
+import { sorts } from "./types";
 import type { Board, BoardPatch, BoardWithLists, Card, CardDetails, CardPatch, Label, List, ListPatch, ListWithCards, Me, Preferences } from "./types";
 
 export const INBOX = 1;
@@ -288,7 +289,12 @@ class Store {
     );
   }
 
-  moveCard(id: number, listId: number, before: number | null) {
+  async moveCard(id: number, listId: number, before: number | null) {
+    const list = this.lists.find((list) => list.id === listId);
+    if (list && list.sort_cards !== "manual" && list.cards.some((card) => card.id === id)) {
+      toast({ title: `"${list.name}" sorts its cards`, description: `${sorts[list.sort_cards]}. You can change this in its menu.` });
+      return;
+    }
     return this.change(
       () => api.post(`/cards/${id}/move`, { list_id: listId, before }),
       () => this.#setLists(placeCard(this.lists, id, listId, before)),

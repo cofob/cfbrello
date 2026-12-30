@@ -1,7 +1,7 @@
 <!-- The menus of a right click on a card, on a board in the list, and on the empty area of the open board. -->
 <script lang="ts">
   import { getContextMenuPosition, type MenuPosition } from "@cofob2/design-system-css";
-  import { ContextMenu } from "@cofob2/design-system-svelte";
+  import { ContextMenu, toast } from "@cofob2/design-system-svelte";
   import { archiveUrl } from "../lib/archive";
   import { addDays, today } from "../lib/dates";
   import { planner } from "../lib/planner.svelte";
@@ -39,6 +39,15 @@
     item("tab", "Open in new tab", () => window.open(url, "_blank")),
   ];
 
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ title: `${text} is copied`, tone: "success" });
+    } catch {
+      toast({ title: "The browser did not allow the copy", tone: "danger" });
+    }
+  }
+
   function cardItems(card: Card) {
     const update = (patch: Parameters<typeof store.updateCard>[1]) => store.updateCard(card.id, patch);
     // Another day keeps the time.
@@ -48,7 +57,7 @@
     const toggle = (id: number) => update({ label_ids: labels.includes(id) ? labels.filter((old) => old !== id) : [...labels, id] });
     const lists = store.lists.filter(({ id }) => id !== card.list_id);
     return [
-      { id: "links", items: links(cardUrl(card.id)) },
+      { id: "links", items: [...links(cardUrl(card.id)), item("copy", `Copy #${card.id}`, () => copy(`#${card.id}`))] },
       {
         id: "edit",
         items: [

@@ -8,7 +8,7 @@ const BOARD: &str = "SELECT b.id, b.name, b.color, b.starred, b.archived_at IS N
    WHERE l.board_id = b.id AND l.archived_at IS NULL AND c.archived_at IS NULL) AS cards
   FROM board b";
 pub(super) const LIST_COLUMNS: &str = "SELECT id, board_id, name, color, archived_at IS NOT NULL AS archived,
-  archived_at, mark_cards, add_label_id, collects_done, archive_after_days";
+  archived_at, mark_cards, add_label_id, collects_done, archive_after_days, sort_cards";
 
 pub(super) fn all(archived: bool) -> Statement {
     let order = "ORDER BY b.starred DESC, b.position, b.id";
@@ -74,8 +74,10 @@ impl Store {
             let copy = self.next_id("list").await?;
             self.write(sql!(
                 "INSERT INTO list (id, board_id, name, color, position, mark_cards, add_label_id, collects_done,
-                   archive_after_days)
-                 SELECT ?, ?, name, color, position, mark_cards, add_label_id, collects_done, archive_after_days FROM list WHERE id = ?",
+                   archive_after_days, sort_cards)
+                 SELECT ?, ?, name, color, position, mark_cards, add_label_id, collects_done, archive_after_days,
+                   sort_cards
+                 FROM list WHERE id = ?",
                 copy,
                 new,
                 list.id
@@ -175,8 +177,25 @@ impl Store {
     }
 
     pub async fn update_list(&self, id: i64, patch: &ListPatch) -> Result<()> {
-        let old = self.own_list(id).await?;
+        // The Inbox can only sort its cards.
+        let only_sort = matches!(
+            patch,
+            ListPatch {
+                name: None,
+                color: None,
+                archived: None,
+                mark_cards: None,
+                add_label_id: None,
+                collects_done: None,
+                archive_after_days: None,
+                sort_cards: Some(_),
+            }
+        );
+        let old = if only_sort { self.list(id).await? } else { self.own_list(id).await? };
         self.touch_board(old.board_id);
+        if let Some(sort) = patch.sort_cards {
+            self.write(sql!("UPDATE list SET sort_cards = ? WHERE id = ?", sort, id));
+        }
         if let Some(name) = &patch.name {
             let name = super::name(name)?;
             self.write(sql!("UPDATE list SET name = ? WHERE id = ?", name, id));

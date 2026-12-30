@@ -66,6 +66,10 @@ async fn tools_work_with_old_and_new_protocols() {
         let details = ok(&client, "get_card", json!({ "card_id": card })).await;
         assert_eq!((&details["list"], &details["checklist_done"]), (&json!("Done"), &json!(2)));
         assert_eq!(details["history"][0]["actor"], "mcp:Test");
+        let new = json!({ "list_id": todo, "title": "Next", "description": format!("After #{card}") });
+        ok(&client, "create_card", new).await;
+        let details = ok(&client, "get_card", json!({ "card_id": card })).await;
+        assert_eq!(details["mentioned_in"][0]["title"], "Next");
         assert_eq!(ok(&client, "search_cards", json!({ "query": "works" })).await["cards"][0]["id"], card);
         assert_eq!(ok(&client, "list_due_cards", json!({ "to": "2027-01-01" })).await["cards"][0]["id"], card);
         client.cancel().await.unwrap();

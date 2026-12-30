@@ -28,7 +28,7 @@
     const cards = hits.map((hit) => ({
       id: `card-${hit.id}`,
       label: hit.title,
-      description: `${hit.board ?? "Inbox"}${hit.board ? `, ${hit.list}` : ""}${hit.snippet === hit.title ? "" : `: ${hit.snippet}`}`,
+      description: `#${hit.id}, ${hit.board ?? "Inbox"}${hit.board ? `, ${hit.list}` : ""}${hit.snippet === hit.title ? "" : `: ${hit.snippet}`}`,
       onSelect: () => go(`${hit.board_id ? `/b/${hit.board_id}` : route.path}?card=${hit.id}`),
     }));
     return [

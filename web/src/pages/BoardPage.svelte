@@ -6,6 +6,7 @@
   import BoardDialog from "../components/BoardDialog.svelte";
   import BoardLook from "../components/BoardLook.svelte";
   import Column from "../components/Column.svelte";
+  import LabelFilter from "../components/LabelFilter.svelte";
   import { api } from "../lib/api";
   import { archiveUrl } from "../lib/archive";
   import { isDragged, preview } from "../lib/board-drag.svelte";
@@ -53,6 +54,7 @@
       >
         <Star fill={board.starred ? "currentColor" : "none"} />
       </IconButton>
+      <LabelFilter />
       <BoardLook {board} />
       <DropdownMenu
         placement="bottom"
@@ -86,7 +88,7 @@
             in:fade={{ duration: ms(200) }}
             out:fade={{ duration: ms(120) }}
           >
-            <Column {list} />
+            <Column {list} filtered />
           </div>
         {/each}
         <div class="lists__item lists__new">

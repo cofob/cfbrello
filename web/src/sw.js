@@ -48,7 +48,7 @@ async function kept(request) {
   return response;
 }
 
-const boards = /^\/api\/(me|boards(\/\d+)?|inbox|labels|due|cards\/\d+)$/;
+const boards = /^\/api\/(me|boards(\/\d+)?|inbox|labels|due|cards(\/\d+)?)$/;
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;

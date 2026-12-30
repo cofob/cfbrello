@@ -59,10 +59,22 @@ async function show({ animate = true } = {}) {
   return transition(update, { kind: "page", direction: Math.sign(rank(path) - rank(old.path)) as -1 | 0 | 1 });
 }
 
+/** Links to cards in texts. From there, "back" returns to the card with the text. */
+export const mentionLinks = ".cf-markdown, .mentions";
+
+/** The number of entries in the history from a page without a card to the card of the next address. */
+function cardsAfter(url: string): number | undefined {
+  const next = new URL(url, location.href);
+  if (cardOf(next.search) === null) return undefined;
+  if (cardOf(location.search) === null || next.pathname !== location.pathname) return 1;
+  // The first page of this window can have a card. Then no entry is without one.
+  return history.state?.cards && history.state.cards + 1;
+}
+
 export function go(url: string, replace = false) {
   if (url === location.pathname + location.search) return;
   if (replace) history.replaceState(history.state, "", url);
-  else history.pushState({ inside: true }, "", url);
+  else history.pushState({ cards: cardsAfter(url) }, "", url);
   void show();
 }
 
@@ -84,9 +96,9 @@ export function setQuery(fields: Record<string, string>) {
 
 export const cardUrl = (id: number) => withQuery({ card: String(id) });
 
-/** Goes back, so that the back button of a phone does not open the card again. */
+/** Goes back to the page without a card, so that the back button of a phone does not open the card again. */
 export function closeCard() {
-  if (history.state?.inside) history.back();
+  if (history.state?.cards) history.go(-history.state.cards);
   else go(withQuery({ card: "" }), true);
 }
 
@@ -98,6 +110,7 @@ addEventListener("click", (event) => {
   if (!link || !plain || event.defaultPrevented || link.target || link.hasAttribute("download")) return;
   if (link.origin !== location.origin || /^\/(api|auth|oauth|t)\//.test(link.pathname)) return;
   event.preventDefault();
-  // From one card to another one, "back" still closes the pane.
-  go(link.pathname + link.search, cardId() !== null && link.pathname === route.path);
+  // From one card to another one on the board, "back" still closes the pane.
+  const replace = cardId() !== null && link.pathname === route.path && !link.closest(mentionLinks);
+  go(link.pathname + link.search, replace);
 });

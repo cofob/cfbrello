@@ -426,6 +426,7 @@ main:is([data-look="image"], [data-look="vivid"], [data-look="mesh"]) :is(.board
   transition: background-size var(--cf-duration-slow) var(--cf-ease-standard), color var(--cf-duration-slow);
 }
 .tile[data-done] .tile__title a { background-size: 100% 1px; color: var(--cf-color-text-muted); }
+.tile__id { flex: none; color: var(--cf-color-text-muted); font-size: var(--cf-font-size-xs); line-height: inherit; font-variant-numeric: tabular-nums; }
 .tile__facts {
   display: flex;
   flex-wrap: wrap;
@@ -636,6 +637,33 @@ main:is([data-look="image"], [data-look="vivid"], [data-look="mesh"]) :is(.board
   & img { display: block; inline-size: 100%; aspect-ratio: 4 / 3; border-radius: var(--cf-radius-md); object-fit: cover; }
 }
 .card-pane__body :is(.cf-lightbox, .cf-attachment-list, .discussion > ul, .discussion > form) { inline-size: 100%; }
+.mentions {
+  display: grid;
+  gap: var(--cf-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+
+  & span { color: var(--cf-color-text-muted); font-size: var(--cf-font-size-sm); }
+  & [data-done] { text-decoration: line-through; }
+}
+.card-preview {
+  inline-size: min(22rem, calc(100vw - 2 * var(--cf-space-4)));
+  overflow-wrap: anywhere;
+
+  &:popover-open { display: grid; gap: var(--cf-space-2); }
+  & > strong { color: var(--cf-color-text-strong); }
+  & > [data-done] { color: var(--cf-color-text-muted); text-decoration: line-through; }
+}
+.card-preview__text {
+  max-block-size: 9rem;
+  overflow: hidden;
+  font-size: var(--cf-font-size-sm);
+  mask-image: linear-gradient(#000 7rem, transparent 9rem);
+}
+.editor-mentions { inline-size: min(22rem, calc(100vw - 2 * var(--cf-space-4))); max-block-size: 16rem; overflow: auto; }
+.editor-mentions__anchor { position: fixed; inline-size: 1px; pointer-events: none; }
 .discussion > ul { display: grid; gap: var(--cf-space-3); margin: 0; padding: 0; list-style: none; }
 .comment { padding: var(--cf-space-3); border-radius: var(--cf-radius-lg); background: var(--cf-color-surface-muted); }
 .comment__actions { display: flex; margin: var(--cf-space-1) 0 0 calc(var(--cf-space-2) * -1); }

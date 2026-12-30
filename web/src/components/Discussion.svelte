@@ -9,17 +9,21 @@
     Timeline,
     useConfirm,
   } from "@cofob2/design-system-svelte";
-  import { Markdown } from "@cofob2/design-system-markdown/svelte";
   import { slide } from "svelte/transition";
   import { api } from "../lib/api";
   import { dueText, timeText } from "../lib/dates";
+  import { suggestCards } from "../lib/mentions.svelte";
   import { ms, shift } from "../lib/motion.svelte";
   import { store } from "../lib/store.svelte";
   import type { Activity, CardDetails, Comment } from "../lib/types";
+  import CardText from "./CardText.svelte";
 
   let { card }: { card: CardDetails } = $props();
 
   const confirm = useConfirm();
+  const suggestions = [
+    { sign: "#", label: "Cards", search: (query: string, signal: AbortSignal) => suggestCards(query, signal, card.id) },
+  ];
   let editing = $state<number | null>(null);
 
   const actor = (name: string) => ({ ui: "You", google: "Google", auto: "Automation" })[name] ?? name.replace(/^mcp:/, "");
@@ -87,11 +91,12 @@
             defaultValue={comment.body}
             label="Comment"
             sendLabel="Save"
+            {suggestions}
             onSend={(body) => edit(comment, body)}
           />
           <Button variant="ghost" size="sm" onclick={() => (editing = null)}>Cancel</Button>
         {:else}
-          <Markdown source={comment.body} size="full" headingOffset={2} externalLinks="new-tab" breaks />
+          <CardText source={comment.body} />
           <div class="comment__actions">
             <Button variant="ghost" size="sm" onclick={() => (editing = comment.id)}>Edit</Button>
             <Button variant="ghost" size="sm" onclick={() => remove(comment)}>Delete</Button>
@@ -100,7 +105,7 @@
       </li>
     {/each}
   </ul>
-  <MessageComposer label="New comment" placeholder="Write a comment" sendLabel="Add comment" onSend={add} />
+  <MessageComposer label="New comment" placeholder="Write a comment" sendLabel="Add comment" {suggestions} onSend={add} />
 </section>
 
 <Disclosure animate heading={`History (${card.history.length})`}>

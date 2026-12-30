@@ -111,6 +111,16 @@ async fn lists_have_rules() {
     let lists = service.get(&format!("/api/boards/{board}")).await["lists"].clone();
     assert_eq!((&lists[0]["collects_done"], &lists[1]["collects_done"]), (&json!(true), &json!(false)));
     assert_eq!((&lists[1]["add_label_id"], &lists[1]["mark_cards"]), (&Value::Null, &json!("done")));
+
+    // The Inbox can sort its cards, but nothing else.
+    let (a, b) = (service.card("a").await, service.card("b").await);
+    for (sort, expected) in [("newest", [&b, &a]), ("oldest", [&a, &b])] {
+        json(patch("/api/lists/1".into(), json!({ "sort_cards": sort })).await).await;
+        let inbox = service.get("/api/inbox").await;
+        assert_eq!([&inbox["cards"][0]["id"], &inbox["cards"][1]["id"]], expected);
+        assert_eq!(service.get("/api/sync").await["lists"][0]["card_ids"], json!(expected));
+    }
+    assert_eq!(patch("/api/lists/1".into(), json!({ "name": "x" })).await.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -343,4 +353,23 @@ async fn the_archive_has_pages_and_filters() {
     assert_eq!(page(format!("list={b}")).await, (1, Some(json!("Inside")), false));
     assert_eq!(page("q=inside".into()).await, (0, None, false));
     assert!(service.get("/api/archive").await["lists"][0]["archived_at"].is_string());
+}
+
+#[tokio::test]
+async fn cards_can_be_found_by_their_ids() {
+    let service = Service::start().await;
+    let (a, b) = (service.card("a").await, service.card("b").await);
+    let cards = service.get(&format!("/api/cards?ids={b},999,x,{a}")).await;
+    let titles: Vec<_> = cards.as_array().unwrap().iter().map(|card| &card["title"]).collect();
+    assert_eq!(titles, ["b", "a"]);
+    assert_eq!(service.get("/api/cards?ids=").await, json!([]));
+    service.post(&format!("/api/cards/{a}/comments"), json!({ "body": format!("After #{b}") })).await;
+    assert_eq!(service.get(&format!("/api/cards/{b}")).await["mentioned_in"][0]["title"], "a");
+    assert_eq!(service.get(&format!("/api/search?q=%23{b}")).await[0]["title"], "b");
+
+    // The next card does not get the ID of a deleted one.
+    let patch = service.request(Method::PATCH, &format!("/api/cards/{b}")).json(&json!({ "archived": true }));
+    json(patch.send().await.unwrap()).await;
+    service.request(Method::DELETE, &format!("/api/cards/{b}")).send().await.unwrap().error_for_status().unwrap();
+    assert_ne!(service.card("c").await, b);
 }

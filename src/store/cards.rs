@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::*;
+use super::{mentions::card_number, *};
 
 pub(super) const COLUMNS: &str = "c.id, c.list_id, c.title, c.due, c.done_at IS NOT NULL AS done,
   c.archived_at IS NOT NULL AS archived,
@@ -19,6 +19,12 @@ pub(super) const TABLES: &str =
     "FROM card c JOIN list ON list.id = c.list_id LEFT JOIN board ON board.id = list.board_id";
 /// Neither the card nor its list nor its board is in the archive.
 pub(super) const VISIBLE: &str = "c.archived_at IS NULL AND list.archived_at IS NULL AND board.archived_at IS NULL";
+
+/// The order of the cards in their list.
+pub(super) const ORDER: &str = "CASE list.sort_cards WHEN 'oldest' THEN c.created_at END,
+  CASE list.sort_cards WHEN 'newest' THEN c.created_at END DESC, CASE list.sort_cards WHEN 'newest' THEN c.id END DESC,
+  CASE list.sort_cards WHEN 'due' THEN c.due IS NULL END, CASE list.sort_cards WHEN 'due' THEN c.due END,
+  CASE WHEN list.sort_cards IN ('manual', 'due') THEN c.position END, c.id";
 
 /// The fields of a card that only its own page shows.
 #[derive(Deserialize)]
@@ -72,12 +78,12 @@ impl Store {
     }
 
     pub(super) async fn cards_of(&self, list: i64) -> Result<Vec<Card>> {
-        let order = "WHERE c.list_id = ? AND c.archived_at IS NULL ORDER BY c.position, c.id";
+        let order = format!("WHERE c.list_id = ? AND c.archived_at IS NULL ORDER BY {ORDER}");
         self.db.all(sql!(format!("SELECT {COLUMNS} {TABLES} {order}"), list)).await
     }
 
     pub(super) async fn cards_of_board(&self, board: i64) -> Result<Vec<Card>> {
-        let order = "ORDER BY c.position, c.id";
+        let order = format!("ORDER BY {ORDER}");
         self.db
             .all(sql!(
                 format!("SELECT {COLUMNS} {TABLES} WHERE list.board_id = ? AND c.archived_at IS NULL {order}"),
@@ -147,8 +153,17 @@ impl Store {
         self.db.all(sql!(query, from, to, include_done)).await
     }
 
+    /// Cards with these words. A number also finds the card with this ID, and an empty text the last changed cards.
     pub async fn search(&self, text: &str) -> Result<Vec<SearchHit>> {
-        self.find_cards(&CardFilter { query: Some(text.to_owned()), ..Default::default() }).await
+        let query = Some(text.to_owned()).filter(|text| !text.trim().is_empty());
+        let mut hits = self.find_cards(&CardFilter { query, ..Default::default() }).await?;
+        if let Some(id) = card_number(text)
+            && let Some(card) = self.located_cards(&[id]).await?.pop()
+        {
+            hits.retain(|hit| hit.card.card.id != id);
+            hits.insert(0, SearchHit { snippet: card.card.title.clone(), card });
+        }
+        Ok(hits)
     }
 
     /// Cards that match all parts of the filter.
@@ -258,6 +273,7 @@ impl Store {
             checklists: self.checklists(id).await?,
             files: self.attachments(id).await?,
             discussion: self.db.all(sql!("SELECT * FROM comment WHERE card_id = ? ORDER BY id", id)).await?,
+            mentioned_in: self.mentioned_in(id).await?,
             history: self.db.all(sql!(history, id)).await?,
         })
     }
@@ -277,7 +293,9 @@ impl Store {
             title
         ));
         if new.top {
-            let first = self.cards_of(list.id).await?.first().map(|card| card.id);
+            // The manual order also has a first card while the list is sorted.
+            let first = "SELECT id FROM card WHERE list_id = ? AND archived_at IS NULL ORDER BY position, id LIMIT 1";
+            let first = self.db.optional::<Id>(sql!(first, list.id)).await?.map(|card| card.id);
             self.reorder("card", "list_id", Some(list.id), &[id], first).await?;
         }
         if let Some(description) = &new.fields.description {

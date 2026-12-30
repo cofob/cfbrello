@@ -51,10 +51,13 @@ export interface List {
   add_label_id: number | null;
   collects_done: boolean;
   archive_after_days: number | null;
+  sort_cards: Sort;
 }
+export const sorts = { manual: "By hand", oldest: "Oldest first", newest: "Newest first", due: "By due date" };
+export type Sort = keyof typeof sorts;
 export type Mark = "keep" | "done" | "open";
 /** 0 removes the label or the time. */
-export type ListPatch = Partial<Pick<List, "name" | "color" | "archived" | "mark_cards" | "collects_done"> & { add_label_id: number; archive_after_days: number }>;
+export type ListPatch = Partial<Pick<List, "name" | "color" | "archived" | "mark_cards" | "collects_done" | "sort_cards"> & { add_label_id: number; archive_after_days: number }>;
 export interface Label {
   id: number;
   name: string;
@@ -73,6 +76,8 @@ export interface Card {
   checklist_total: number;
   comments: number;
   attachments: number;
+  /** When it, its list, or its board went to the archive. */
+  archived_at?: string;
   cover: number | null;
 }
 export interface LocatedCard extends Card {
@@ -132,6 +137,7 @@ export interface CardDetails extends LocatedCard {
   checklists: Checklist[];
   files: Attachment[];
   discussion: Comment[];
+  mentioned_in: LocatedCard[];
   history: Activity[];
 }
 export interface CardPatch {

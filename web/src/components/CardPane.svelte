@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { Button, Heading, IconButton, Stack, toast, useConfirm } from "@cofob2/design-system-svelte";
+  import { Button, CopyButton, Heading, IconButton, Stack, toast, useConfirm } from "@cofob2/design-system-svelte";
   import { Archive, ArchiveRestore, ListPlus, Paperclip, Trash2, X } from "@lucide/svelte";
   import { untrack } from "svelte";
   import { api } from "../lib/api";
-  import { closeCard } from "../lib/router.svelte";
+  import { placeOf } from "../lib/mentions.svelte";
+  import { cardUrl, closeCard } from "../lib/router.svelte";
   import { store } from "../lib/store.svelte";
   import type { CardDetails } from "../lib/types";
   import { uploads } from "../lib/uploads.svelte";
@@ -98,6 +99,7 @@
 >
   <header class="card-pane__bar">
     <MoveField {card} />
+    <CopyButton value={`#${card.id}`} copyLabel={`#${card.id}`} aria-label={`Copy #${card.id}`} title="Copy the ID" variant="ghost" size="sm" />
     {#if card.archived}
       <IconButton label="Restore" variant="ghost" size="sm" tooltip="bottom" onclick={restore}><ArchiveRestore /></IconButton>
       <IconButton label="Delete" variant="ghost" size="sm" tone="danger" tooltip="bottom" onclick={remove}><Trash2 /></IconButton>
@@ -158,6 +160,20 @@
 
       {#each card.checklists as checklist (checklist.id)}<Checklist card={card.id} {checklist} />{/each}
       <Files {card} />
+      <!-- A saved answer from an older version does not have the list. -->
+      {#if card.mentioned_in?.length}
+        <section aria-labelledby="mentions">
+          <Heading level={2} size="sm" id="mentions">Mentioned in</Heading>
+          <ul class="mentions">
+            {#each card.mentioned_in as other (other.id)}
+              <li>
+                <a class="cf-link" href={cardUrl(other.id)} data-done={other.done || undefined}>{other.title}</a>
+                <span>#{other.id}, {placeOf(other)}{other.archived_at ? ", archived" : ""}</span>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
       <Discussion {card} />
     </Stack>
   </div>

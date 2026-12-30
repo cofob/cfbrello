@@ -1,21 +1,26 @@
 <script lang="ts">
-  import { DropdownMenu, Heading, IconButton, useConfirm } from "@cofob2/design-system-svelte";
-  import { Ellipsis, Zap } from "@lucide/svelte";
+  import { DropdownMenu, Heading, IconButton, toast, useConfirm } from "@cofob2/design-system-svelte";
+  import { ArrowUpDown, Ellipsis, Zap } from "@lucide/svelte";
   import { archiveUrl } from "../lib/archive";
   import { isDragged } from "../lib/board-drag.svelte";
+  import { labelFilter, passes, setLabelFilter } from "../lib/filter";
   import { receive, send, shift } from "../lib/motion.svelte";
   import { go } from "../lib/router.svelte";
   import { INBOX, store } from "../lib/store.svelte";
-  import { colors, type Color, type ListPatch, type ListWithCards } from "../lib/types";
+  import { colors, sorts, type Color, type ListPatch, type ListWithCards, type Sort } from "../lib/types";
   import AddText from "./AddText.svelte";
   import CardTile from "./CardTile.svelte";
+  import LabelFilter from "./LabelFilter.svelte";
   import ListRules from "./ListRules.svelte";
 
-  let { list, level = 2 }: { list: ListWithCards; level?: 1 | 2 } = $props();
+  /** `filtered` uses the filter of the page. The Inbox next to a board shows all its cards, so that they can go there. */
+  let { list, level = 2, filtered = false }: { list: ListWithCards; level?: 1 | 2; filtered?: boolean } = $props();
 
   const confirm = useConfirm();
   const titleId = $props.id();
-  const cards = $derived(store.me.preferences.hide_done ? list.cards.filter((card) => !card.done) : list.cards);
+  const all = $derived(store.me.preferences.hide_done ? list.cards.filter((card) => !card.done) : list.cards);
+  const filter = $derived(filtered ? labelFilter() : []);
+  const cards = $derived(all.filter((card) => passes(card, filter)));
   const isInbox = $derived(list.id === INBOX);
   let renaming = $state(false);
   let editingRules = $state(false);
@@ -29,7 +34,18 @@
     void store.moveList(list.id, lists[step < 0 ? index - 1 : index + 2]?.id ?? null);
   }
 
+  const sorting = $derived({
+    id: "sort",
+    label: "Sort cards",
+    submenu: Object.entries(sorts).map(([id, label]) => ({
+      id: `sort-${id}`,
+      label,
+      type: "radio" as const,
+      checked: id === list.sort_cards,
+    })),
+  });
   const actions = $derived.by(() => {
+    if (isInbox) return [sorting];
     const lists = store.board?.lists ?? [];
     return [
       { id: "rename", label: "Rename" },
@@ -43,6 +59,7 @@
           checked: color === list.color,
         })),
       },
+      sorting,
       { id: "rules", label: "Automations" },
       { id: "archived", label: "Archived cards" },
       { id: "left", label: "Move left", disabled: lists[0]?.id === list.id },
@@ -55,6 +72,7 @@
     if (id === "rename") renaming = true;
     else if (id === "rules") editingRules = true;
     else if (id === "archived") go(archiveUrl(list.board_id, list.id));
+    else if (id.startsWith("sort-")) await patch({ sort_cards: id.slice(5) as Sort });
     else if (id === "left") moveList(-1);
     else if (id === "right") moveList(1);
     else if (id === "archive") {
@@ -68,6 +86,18 @@
         }));
       if (sure) await patch({ archived: true });
     } else await patch({ color: id as Color });
+  }
+
+  async function add(title: string) {
+    const card = await store.createCard(list.id, title);
+    // The list can give it a label.
+    if (card && !passes(card, filter))
+      toast({
+        title: "The filter hides the new card",
+        description: title,
+        action: { label: "Show all cards", onClick: () => setLabelFilter([]) },
+      });
+    return card;
   }
 
   function rename(event: Event & { currentTarget: HTMLInputElement }) {
@@ -102,24 +132,28 @@
       />
     {:else}
       <Heading {level} size="sm" class="cf-board__title" id={titleId}>{list.name}</Heading>
-      <span class="cf-board__count" aria-label={`${cards.length} cards`}>{cards.length}</span>
+      <span class="cf-board__count" aria-label={filter.length > 0 ? `${cards.length} of ${all.length} cards` : `${cards.length} cards`}>
+        {cards.length}{#if filter.length > 0}/{all.length}{/if}
+      </span>
+    {/if}
+    {#if list.sort_cards !== "manual"}
+      <span class="column__rules" title={sorts[list.sort_cards]}><ArrowUpDown aria-label={`Sorted: ${sorts[list.sort_cards]}`} /></span>
     {/if}
     {#if automated}<span class="column__rules" title="Automations"><Zap aria-label="Has automations" /></span>{/if}
-    {#if !isInbox}
-      <DropdownMenu items={actions} onSelect={select} placement="bottom">
-        {#snippet trigger({ open, expanded, controls })}
-          <IconButton
-            label={`Actions for ${list.name}`}
-            variant="ghost"
-            size="xs"
-            aria-haspopup="menu"
-            aria-expanded={expanded}
-            aria-controls={controls}
-            onclick={() => open()}><Ellipsis /></IconButton
-          >
-        {/snippet}
-      </DropdownMenu>
-    {/if}
+    {#if filtered && level === 1}<LabelFilter />{/if}
+    <DropdownMenu items={actions} onSelect={select} placement="bottom">
+      {#snippet trigger({ open, expanded, controls })}
+        <IconButton
+          label={`Actions for ${list.name}`}
+          variant="ghost"
+          size="xs"
+          aria-haspopup="menu"
+          aria-expanded={expanded}
+          aria-controls={controls}
+          onclick={() => open()}><Ellipsis /></IconButton
+        >
+      {/snippet}
+    </DropdownMenu>
   </div>
   <!-- svelte-ignore a11y_no_redundant_roles -->
   <ul class="cf-board__list" role="list" aria-labelledby={titleId} data-scroll="y">
@@ -138,7 +172,7 @@
       </li>
     {/each}
   </ul>
-  {#if cards.length === 0}<p class="cf-board__empty">No cards</p>{/if}
-  <AddText label="Add a card" placeholder="Title of the card" onAdd={(title) => store.createCard(list.id, title)} />
+  {#if cards.length === 0}<p class="cf-board__empty">{all.length > 0 && filter.length > 0 ? "No cards with these labels" : "No cards"}</p>{/if}
+  <AddText label="Add a card" placeholder="Title of the card" onAdd={add} />
 </div>
 {#if editingRules}<ListRules {list} onClose={() => (editingRules = false)} />{/if}

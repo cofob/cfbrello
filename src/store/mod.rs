@@ -10,6 +10,7 @@ mod boards;
 mod cards;
 mod checklists;
 mod google;
+mod mentions;
 mod model;
 mod sync;
 
@@ -107,7 +108,15 @@ impl Store {
         let known = self.pending().ids.get(table).copied();
         let last = match known {
             Some(id) => id,
-            None => self.db.one::<Id>(sql!(format!("SELECT coalesce(max(id), 0) AS id FROM {table}"))).await?.id,
+            None => {
+                let last = match table {
+                    // Texts mention cards by their IDs, so the ID of a deleted card stays free.
+                    "card" => "max((SELECT coalesce(max(id), 0) FROM card), (SELECT last FROM deleted_card))",
+                    _ => "(SELECT coalesce(max(id), 0) FROM {table})",
+                };
+                let query = format!("SELECT {} AS id", last.replace("{table}", table));
+                self.db.one::<Id>(sql!(query)).await?.id
+            }
         };
         self.pending().ids.insert(table, last + 1);
         Ok(last + 1)

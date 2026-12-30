@@ -4,6 +4,7 @@
   import { fly } from "svelte/transition";
   import { backdrop, look } from "./lib/backdrop";
   import CardPane from "./components/CardPane.svelte";
+  import CardPreview from "./components/CardPreview.svelte";
   import Column from "./components/Column.svelte";
   import ContextMenus from "./components/ContextMenus.svelte";
   import MoveMenu from "./components/MoveMenu.svelte";
@@ -155,7 +156,7 @@
       {:else if page === "archive"}
         <ArchivePage />
       {:else if page === "inbox"}
-        <div class="single">{#if inbox}<Column list={inbox} level={1} />{/if}</div>
+        <div class="single">{#if inbox}<Column list={inbox} level={1} filtered />{/if}</div>
       {:else if boardId}
         <BoardPage id={boardId} />
       {:else}
@@ -188,5 +189,6 @@
 {/snippet}
 
 <ContextMenus />
+<CardPreview />
 <Palette bind:open={palette} onAdd={() => (add = { title: "", description: "" })} />
 {#if add}<QuickAdd title={add.title} description={add.description} onClose={() => (add = null)} />{/if}

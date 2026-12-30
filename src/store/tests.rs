@@ -279,3 +279,111 @@ fn old_databases_know_when_cards_came() {
     };
     assert_eq!((listed(1), listed(2)), ("2026-02-01T00:00:00Z".into(), "2026-01-01T00:00:00Z".into()));
 }
+
+#[tokio::test]
+async fn ids_of_deleted_cards_stay_free() {
+    let (app, _dir) = app();
+    let archived = || Some(true);
+    let first = add(&app, INBOX, "first").await;
+    let last = add(&app, INBOX, "last").await;
+    change!(app, update_card(last, &CardPatch { archived: archived(), ..Default::default() })).unwrap();
+    change!(app, delete_card(last)).unwrap();
+    assert!(add(&app, INBOX, "next").await > last);
+
+    let board = change!(app, create_board("Old", Color::Red, &["List".into()])).unwrap();
+    let list = app.store().board_with_lists(board).await.unwrap().lists[0].list.id;
+    let card = add(&app, list, "Card").await;
+    change!(app, update_board(board, &BoardPatch { archived: archived(), ..Default::default() })).unwrap();
+    change!(app, delete_board(board)).unwrap();
+    assert!(add(&app, INBOX, "after the board").await > card);
+    assert!(app.store().card(first).await.is_ok());
+}
+
+#[test]
+fn mentions_have_clear_borders() {
+    let ids = |text: &str| mentions::mentions(text).collect::<Vec<_>>();
+    assert_eq!(ids("#1, (#2) и #3. #4"), [1, 2, 3, 4]);
+    for text in ["a#1", "я#1", "#1a", "#1я", "##1", "#1_", "_#1", "&#1;", "/#1", "# 1", "#", "#1234567890123456"] {
+        assert_eq!(ids(text), [0; 0], "{text}");
+    }
+}
+
+#[tokio::test]
+async fn cards_know_where_they_are_mentioned() {
+    let (app, _dir) = app();
+    let target = add(&app, INBOX, "target").await;
+    let (a, b, c) = (add(&app, INBOX, "a").await, add(&app, INBOX, "b").await, add(&app, INBOX, "c").await);
+    let describe = async |id: i64, text: String| {
+        change!(app, update_card(id, &CardPatch { description: Some(text.clone()), ..Default::default() })).unwrap();
+    };
+    let found = async || {
+        let cards = app.store().card(target).await.unwrap().mentioned_in;
+        let mut ids: Vec<i64> = cards.into_iter().map(|card| card.card.id).collect();
+        ids.sort();
+        ids
+    };
+    describe(a, format!("See #{target}.")).await;
+    describe(c, format!("{target} pieces, x#{target}, #{target}0")).await;
+    describe(target, format!("I am #{target}")).await;
+    let comment = change!(app, add_comment(b, &format!("Like #{target}"))).unwrap();
+    assert_eq!(found().await, [a, b]);
+    change!(app, delete_comment(comment)).unwrap();
+    describe(a, "Nothing".into()).await;
+    assert_eq!(found().await, [0; 0]);
+}
+
+#[tokio::test]
+async fn search_finds_ids_and_new_cards() {
+    let (app, _dir) = app();
+    let card = add(&app, INBOX, "Card").await;
+    let other = add(&app, INBOX, &format!("Room {card}")).await;
+    for query in [card.to_string(), format!("#{card}")] {
+        let ids: Vec<i64> = app.store().search(&query).await.unwrap().iter().map(|hit| hit.card.card.id).collect();
+        assert_eq!(ids, [card, other], "{query}");
+    }
+    assert_eq!(app.store().search(" ").await.unwrap().len(), 2);
+    assert!(app.store().search("#").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn lists_sort_their_cards() {
+    let (app, _dir) = app();
+    let board = change!(app, create_board("Home", Color::Blue, &["List".into()])).unwrap();
+    let list = app.store().board_with_lists(board).await.unwrap().lists[0].list.id;
+    let sort = async |list: i64, sort: Sort| {
+        change!(app, update_list(list, &ListPatch { sort_cards: Some(sort), ..Default::default() }))
+    };
+    let (a, b, c) = (add(&app, list, "a").await, add(&app, list, "b").await, add(&app, list, "c").await);
+    let due = async |card: i64, due: &str| {
+        change!(app, update_card(card, &CardPatch { due: Some(due.into()), ..Default::default() })).unwrap();
+    };
+    due(b, "2027-01-05T09:30").await;
+    due(c, "2027-01-05").await;
+    change!(app, move_card(c, list, Some(a))).unwrap();
+    for (order, expected) in [
+        (Sort::Oldest, ["a", "b", "c"]),
+        (Sort::Newest, ["c", "b", "a"]),
+        (Sort::Due, ["c", "b", "a"]),
+        (Sort::Manual, ["c", "a", "b"]),
+    ] {
+        sort(list, order).await.unwrap();
+        assert_eq!(titles(&app, list).await, expected, "{order:?}");
+        let ids: Vec<i64> =
+            app.store().board_with_lists(board).await.unwrap().lists[0].cards.iter().map(|c| c.id).collect();
+        let snapshot = app.store().snapshot(None).await.unwrap();
+        assert_eq!(snapshot.lists.iter().find(|other| other.list.id == list).unwrap().card_ids, ids, "{order:?}");
+    }
+
+    // The creation decides, also if the cards came from another list.
+    sort(list, Sort::Oldest).await.unwrap();
+    change!(app, move_card(a, INBOX, None)).unwrap();
+    change!(app, move_card(a, list, None)).unwrap();
+    assert_eq!(titles(&app, list).await, ["a", "b", "c"]);
+    let copy = change!(app, copy_board(board, "Copy", false)).unwrap();
+    assert_eq!(app.store().board_with_lists(copy).await.unwrap().lists[0].list.sort_cards, Sort::Oldest);
+
+    sort(INBOX, Sort::Newest).await.unwrap();
+    assert_eq!(app.store().inbox().await.unwrap().list.sort_cards, Sort::Newest);
+    let both = ListPatch { sort_cards: Some(Sort::Manual), name: Some("Other".into()), ..Default::default() };
+    assert!(matches!(change!(app, update_list(INBOX, &both)), Err(Error::BadRequest(_))));
+}

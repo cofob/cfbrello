@@ -22,6 +22,11 @@ text_enum!(
     /// What a list does with the state of a card that comes into it.
     Mark { Keep, Done, Open }
 );
+text_enum!(
+    /// The order in which a list shows its cards. `oldest` and `newest` are about their creation. With `due`, cards
+    /// without a due date come last.
+    Sort { Manual, Oldest, Newest, Due }
+);
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Board {
@@ -65,6 +70,7 @@ pub struct List {
     pub collects_done: bool,
     /// A card goes to the archive when it is in the list for this number of days.
     pub archive_after_days: Option<i64>,
+    pub sort_cards: Sort,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -145,6 +151,8 @@ pub struct CardDetails {
     pub checklists: Vec<Checklist>,
     pub files: Vec<Attachment>,
     pub discussion: Vec<Comment>,
+    /// Cards whose description or comments mention this card as `#<id>`.
+    pub mentioned_in: Vec<LocatedCard>,
     /// The newest 100 changes, newest first.
     pub history: Vec<Activity>,
 }
@@ -335,6 +343,9 @@ pub struct ListPatch {
     /// Automation: a card goes to the archive when it is in the list for this number of days, 1 to 3650. Cards that are
     /// already there for longer go at once. 0 removes the rule.
     pub archive_after_days: Option<i64>,
+    /// Automation: the list keeps its cards in this order. In a sorted list, the place of a moved card has no effect.
+    /// The Inbox can also have it.
+    pub sort_cards: Option<Sort>,
 }
 
 /// Fields to change. Fields that are left out stay as they are.
