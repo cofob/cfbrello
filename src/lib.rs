@@ -1,0 +1,64 @@
+mod api;
+pub mod app;
+#[cfg(not(target_arch = "wasm32"))]
+mod assets;
+mod auth;
+pub mod config;
+pub mod db;
+pub mod error;
+mod events;
+mod fetch;
+mod files;
+mod mcp;
+mod oauth;
+pub mod platform;
+mod secret;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod server;
+mod store;
+
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    http::{HeaderValue, header},
+    middleware,
+    routing::{get, post},
+};
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use app::App;
+
+/// Images only from this site: a description that a model wrote cannot send data to another server.
+/// `web/public/_headers` has the same policy for Cloudflare.
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+/// All routes without the frontend.
+pub fn routes(app: App) -> Router {
+    let owner = middleware::from_fn_with_state(app.clone(), auth::require_owner);
+    let api = api::router().fallback(|| async { error::Error::NotFound }).layer(owner.clone());
+    let files = Router::new()
+        .route("/api/cards/{id}/attachments", post(files::upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/attachments/{id}/{name}", get(files::download))
+        .route("/api/images", post(files::upload_image).layer(DefaultBodyLimit::disable()))
+        .route("/api/images/{id}", get(files::download_image))
+        .route_layer(owner)
+        .route("/t/{token}", get(files::ticket_download).put(files::ticket_upload).layer(DefaultBodyLimit::disable()));
+    Router::new()
+        .nest("/api", api)
+        .merge(auth::router())
+        .merge(oauth::router())
+        .merge(files)
+        .merge(mcp::router(&app))
+        .route("/healthz", get(|| async { "ok" }))
+        .with_state(app)
+}
+
+/// Adds the headers for the security of the browser, unless a route has its own.
+pub fn with_headers(router: Router) -> Router {
+    let header = |name, value| SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value));
+    router
+        .layer(header(header::CONTENT_SECURITY_POLICY, CSP))
+        .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(header(header::REFERRER_POLICY, "same-origin"))
+}

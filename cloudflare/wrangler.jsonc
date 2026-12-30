@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cfbrello",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "./build.sh" },
+  // Files of the frontend do not start the Worker. Unknown paths get the page, which has its own router.
+  "assets": {
+    "directory": "../web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/auth/*", "/oauth/*", "/.well-known/*", "/mcp", "/t/*", "/healthz"]
+  },
+  // Without IDs, the first deployment creates these resources.
+  "d1_databases": [{ "binding": "DB", "database_name": "cfbrello", "migrations_dir": "../migrations" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "cfbrello" }],
+  "kv_namespaces": [{ "binding": "CACHE" }],
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "vars": {
+    "CFBRELLO_OIDC_ISSUER": "https://auth.cofob.dev/realms/master",
+    "CFBRELLO_OIDC_CLIENT_ID": "cfbrello"
+  },
+  "secrets": { "required": ["CFBRELLO_OIDC_CLIENT_SECRET"] },
+  "placement": { "mode": "smart" },
+  "observability": { "enabled": true, "traces": { "enabled": true } }
+}

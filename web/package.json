@@ -1,0 +1,25 @@
+{
+  "name": "cfbrello-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@cofob2/design-system-css": "^0.6.0",
+    "@cofob2/design-system-editor": "^0.6.0",
+    "@cofob2/design-system-markdown": "^0.6.0",
+    "@cofob2/design-system-svelte": "^0.6.0",
+    "@lucide/svelte": "^1.96.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@types/node": "^26.6.12",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.6"
+  }
+}

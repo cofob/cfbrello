@@ -1,0 +1,83 @@
+# cfbrello
+
+A kanban board for one person, with an MCP server for your agents. It is one static binary, or a Cloudflare Worker.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/board-dark.webp">
+  <img src="docs/board.webp" alt="A board with three lists, and the Inbox next to it">
+</picture>
+
+Boards, an Inbox, a planner, checklists, attachments, search, automations, and live updates. It is also an app for phones.
+
+![An open card next to the board](docs/card.webp)
+
+![A board, a card, and the planner on a phone](docs/phone.webp)
+
+## Run
+
+In Keycloak, create the client `cfbrello`: client authentication on, standard flow, PKCE `S256`, and the redirect URI `https://<host>/auth/callback`.
+
+### Binary
+
+Put it behind an HTTPS proxy that keeps the `Host` header.
+
+```sh
+export CFBRELLO_PUBLIC_URL=https://board.example.com
+export CFBRELLO_OIDC_CLIENT_SECRET=…
+export CFBRELLO_OWNER_SUB=…   # the sign-in page shows your ID
+./cfbrello                    # --help shows all options, also for S3
+```
+
+Or as a container, with the same variables and the data in `/data`:
+
+```sh
+docker run -p 127.0.0.1:8080:8080 -v cfbrello:/data -e CFBRELLO_PUBLIC_URL -e CFBRELLO_OIDC_CLIENT_SECRET \
+  -e CFBRELLO_OWNER_SUB ghcr.io/cofob/cfbrello
+```
+
+### NixOS
+
+```nix
+{
+  inputs.cfbrello.url = "github:cofob/cfbrello";
+  # In the modules of the machine:
+  imports = [ inputs.cfbrello.nixosModules.default ];
+  services.cfbrello = {
+    enable = true;
+    domain = "board.example.com";
+    ownerSub = "…";
+    clientSecretFile = config.age.secrets.cfbrello.path;
+    nginx = true;   # with a certificate from ACME
+  };
+}
+```
+
+### Cloudflare Workers
+
+It uses D1, R2, and KV. The first deployment creates them.
+
+```sh
+cd cloudflare && npm ci
+echo 'CFBRELLO_OIDC_CLIENT_SECRET=…' > .env
+npx wrangler deploy --secrets-file .env --domain board.example.com
+npm run migrate               # for an update, run this before the deployment
+```
+
+Sign in to see your ID, add it to `.env` as `CFBRELLO_OWNER_SUB`, and deploy again. Files can have up to 95 MB, and large ones need the Paid plan.
+
+## MCP
+
+Add `https://<host>/mcp` to your client and approve it in the browser. Agents can archive boards, lists, and cards, but they cannot delete them.
+
+## Develop
+
+```sh
+nix develop
+(cd web && npm ci && npm run build)
+cargo run --example mock_oidc &   # signs in everybody as "owner"
+cargo run -- --public-url http://localhost:8080 --oidc-issuer http://127.0.0.1:9000 --owner-sub owner
+```
+
+`cargo test` runs the tests. With `CFBRELLO_TEST_WORKER=1`, they use the Worker from `cloudflare/build.sh`. `scripts/build.sh` makes the static binaries.
+
+For a release, set the version in `Cargo.toml` and push the tag `vX.Y.Z` or `vX.Y.Z-rc.N`.

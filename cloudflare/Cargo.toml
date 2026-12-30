@@ -1,0 +1,21 @@
+[package]
+name = "cfbrello-worker"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+axum = { version = "0.8", default-features = false }
+cfbrello = { path = ".." }
+console_error_panic_hook = "0.1"
+http = "1"
+tower-service = "0.3"
+url = "2"
+worker = { version = "0.10", features = ["d1", "http"] }
+
+[package.metadata.release]
+# worker-build runs wasm-opt with these options.
+wasm-opt = ["-O"]

@@ -1,0 +1,136 @@
+//! The program for a server: its options, its files, and its database.
+
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
+
+use anyhow::Context;
+use axum::{Router, http::header};
+use clap::Parser;
+use tower_http::{
+    compression::{CompressionLayer, DefaultPredicate, Predicate},
+    trace::TraceLayer,
+};
+use url::Url;
+
+use crate::{
+    app::{App, State},
+    assets,
+    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER},
+    db::Db,
+    platform::{Blobs, Cache, Database, Http, S3, Signal},
+    routes, with_headers,
+};
+
+/// A kanban board for one person. The environment variables are the usual way to configure it.
+#[derive(Clone, Debug, Parser)]
+#[command(version)]
+pub struct Options {
+    /// Address that browsers and MCP clients use, for example https://board.example.com
+    #[arg(long, env = "CFBRELLO_PUBLIC_URL")]
+    pub public_url: Url,
+    #[arg(long, env = "CFBRELLO_LISTEN", default_value = "127.0.0.1:8080")]
+    pub listen: SocketAddr,
+    #[arg(long, env = "CFBRELLO_DATA_DIR", default_value = "data")]
+    pub data_dir: PathBuf,
+    #[arg(long, env = "CFBRELLO_MAX_UPLOAD_MB", default_value_t = 100)]
+    pub max_upload_mb: u64,
+
+    #[arg(long, env = "CFBRELLO_OIDC_ISSUER", default_value = DEFAULT_ISSUER)]
+    pub oidc_issuer: String,
+    #[arg(long, env = "CFBRELLO_OIDC_CLIENT_ID", default_value = DEFAULT_CLIENT_ID)]
+    pub oidc_client_id: String,
+    #[arg(long, env = "CFBRELLO_OIDC_CLIENT_SECRET", hide_env_values = true)]
+    pub oidc_client_secret: Option<String>,
+    #[arg(long, env = "CFBRELLO_OIDC_CLIENT_SECRET_FILE")]
+    pub oidc_client_secret_file: Option<PathBuf>,
+    /// The `sub` claim of the only account that can sign in. The sign-in page of another account shows its value.
+    #[arg(long, env = "CFBRELLO_OWNER_SUB")]
+    pub owner_sub: Option<String>,
+
+    /// Stores attachments in this S3 bucket, not in the data directory.
+    #[arg(long, env = "CFBRELLO_S3_BUCKET")]
+    pub s3_bucket: Option<String>,
+    #[arg(long, env = "CFBRELLO_S3_ENDPOINT")]
+    pub s3_endpoint: Option<String>,
+    #[arg(long, env = "CFBRELLO_S3_REGION", default_value = "us-east-1")]
+    pub s3_region: String,
+    #[arg(long, env = "CFBRELLO_S3_ACCESS_KEY_ID")]
+    pub s3_access_key_id: Option<String>,
+    #[arg(long, env = "CFBRELLO_S3_SECRET_ACCESS_KEY", hide_env_values = true)]
+    pub s3_secret_access_key: Option<String>,
+    #[arg(long, env = "CFBRELLO_S3_SECRET_ACCESS_KEY_FILE")]
+    pub s3_secret_access_key_file: Option<PathBuf>,
+}
+
+impl Options {
+    pub fn open(self) -> anyhow::Result<App> {
+        set_up_tls();
+        std::fs::create_dir_all(&self.data_dir)?;
+        let database = Database::open(&self.data_dir.join("cfbrello.db"))?;
+        let blobs = match self.s3_bucket {
+            None => Blobs::in_directory(&self.data_dir.join("blobs"))?,
+            Some(bucket) => Blobs::in_bucket(S3 {
+                bucket,
+                endpoint: self.s3_endpoint,
+                region: self.s3_region,
+                access_key_id: self.s3_access_key_id.context("the S3 access key ID is missing")?,
+                secret_access_key: secret(self.s3_secret_access_key, self.s3_secret_access_key_file)?
+                    .context("the S3 secret access key is missing")?,
+            })?,
+        };
+        let config = Config {
+            public_url: self.public_url,
+            max_upload_mb: self.max_upload_mb,
+            oidc_issuer: self.oidc_issuer,
+            oidc_client_id: self.oidc_client_id,
+            oidc_client_secret: secret(self.oidc_client_secret, self.oidc_client_secret_file)?,
+            owner_sub: self.owner_sub,
+        }
+        .check()?;
+        Ok(App::new(State {
+            config,
+            db: Db::new(database),
+            blobs,
+            http: Http::new()?,
+            cache: Cache,
+            signal: Signal::default(),
+        }))
+    }
+}
+
+/// All HTTPS clients of the program need this first.
+pub fn set_up_tls() {
+    // The other provider needs a C toolchain that is hard to use for musl.
+    #[expect(deprecated, reason = "it has no post-quantum algorithms, which is not a problem here")]
+    let provider = rustls::crypto::ring::default_provider();
+    // Fails only if a provider is there already, which is fine.
+    let _ = provider.install_default();
+}
+
+fn secret(value: Option<String>, file: Option<PathBuf>) -> anyhow::Result<Option<String>> {
+    let Some(file) = file else { return Ok(value) };
+    let text = std::fs::read_to_string(&file).with_context(|| format!("cannot read {}", file.display()))?;
+    Ok(Some(text.trim().to_owned()))
+}
+
+/// All routes and the frontend.
+pub fn router(app: App) -> Router {
+    // Files are not compressed, because their ranges must stay correct.
+    let is_no_file = |_: _, _: _, headers: &http::HeaderMap, _: &_| !headers.contains_key(header::ACCEPT_RANGES);
+    with_headers(routes(app).fallback(assets::serve))
+        .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(is_no_file)))
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+            // Links contain secrets, so the log has only the first part of a path.
+            let path = request.uri().path().split('/').nth(1).unwrap_or_default();
+            tracing::debug_span!("request", method = %request.method(), path)
+        }))
+}
+
+pub async fn clean_up(app: App) {
+    let mut interval = tokio::time::interval(Duration::from_secs(60));
+    loop {
+        interval.tick().await;
+        if let Err(error) = app.clean_up().await {
+            tracing::warn!("clean-up failed: {error:?}");
+        }
+    }
+}

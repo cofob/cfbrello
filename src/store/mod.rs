@@ -1,0 +1,188 @@
+//! All reads and changes of the boards. The REST API and MCP both use only this module.
+//!
+//! Reads run at once. Writes wait until `App::mutate` sends them as one transaction, so a function never sees
+//! its own writes, and it takes new IDs from `next_id`.
+
+mod appearance;
+mod attachments;
+mod boards;
+mod cards;
+mod checklists;
+mod model;
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, Mutex},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub use attachments::NewBlob;
+pub use model::*;
+
+use crate::{
+    db::{Db, Statement, sql},
+    error::{Result, bad},
+};
+
+/// The only list without a board.
+pub const INBOX: i64 = 1;
+
+/// What one transaction changed. The Inbox is board 0.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Change {
+    pub boards: BTreeSet<i64>,
+    pub cards: BTreeSet<i64>,
+}
+
+#[derive(Default)]
+struct Pending {
+    statements: Vec<Statement>,
+    change: Change,
+    ids: HashMap<&'static str, i64>,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    db: Db,
+    actor: Arc<str>,
+    pending: Arc<Mutex<Pending>>,
+}
+
+#[derive(Deserialize)]
+struct Id {
+    id: i64,
+}
+
+impl Store {
+    pub fn new(db: Db, actor: &str) -> Self {
+        Self { db, actor: actor.into(), pending: Arc::default() }
+    }
+
+    /// The writes that wait, and what they change.
+    pub fn finish(&self) -> (Vec<Statement>, Change) {
+        let pending = std::mem::take(&mut *self.pending());
+        (pending.statements, pending.change)
+    }
+
+    fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
+        self.pending.lock().expect("no write panics")
+    }
+
+    fn write(&self, statement: Statement) {
+        self.pending().statements.push(statement);
+    }
+
+    /// The ID of a new row. If another change takes it first, the transaction fails and runs again.
+    async fn next_id(&self, table: &'static str) -> Result<i64> {
+        let known = self.pending().ids.get(table).copied();
+        let last = match known {
+            Some(id) => id,
+            None => self.db.one::<Id>(sql!(format!("SELECT coalesce(max(id), 0) AS id FROM {table}"))).await?.id,
+        };
+        self.pending().ids.insert(table, last + 1);
+        Ok(last + 1)
+    }
+
+    fn touch_board(&self, board: Option<i64>) {
+        self.pending().change.boards.insert(board.unwrap_or(0));
+    }
+
+    /// Records a change of a board in the history.
+    fn log_board(&self, board: Option<i64>, kind: &str, data: Value) {
+        self.touch_board(board);
+        let text = data.to_string();
+        self.write(sql!(
+            "INSERT INTO activity (board_id, actor, kind, data) VALUES (?, ?, ?, ?)",
+            board,
+            &*self.actor,
+            kind,
+            text
+        ));
+    }
+
+    /// Marks a card of a board as changed.
+    fn touch_card(&self, card: i64, board: Option<i64>) {
+        self.touch_board(board);
+        let first = self.pending().change.cards.insert(card);
+        if first {
+            self.write(sql!(format!("UPDATE card SET updated_at = {NOW} WHERE id = ?"), card));
+        }
+    }
+
+    /// Records a change of a card in the history.
+    fn log_card(&self, card: i64, board: Option<i64>, kind: &str, data: Value) {
+        self.touch_card(card, board);
+        let text = data.to_string();
+        self.write(sql!(
+            "INSERT INTO activity (card_id, actor, kind, data) VALUES (?, ?, ?, ?)",
+            card,
+            &*self.actor,
+            kind,
+            text
+        ));
+    }
+
+    /// Puts a row before another one, or at the end, and numbers all rows of the scope again.
+    async fn reorder(
+        &self,
+        table: &str,
+        scope: &str,
+        scope_id: Option<i64>,
+        id: i64,
+        before: Option<i64>,
+    ) -> Result<()> {
+        let rows: Vec<Id> = self
+            .db
+            .all(sql!(
+                format!(
+                    "SELECT id FROM {table} WHERE {scope} IS ? AND archived_at IS NULL AND id <> ? ORDER BY position, id"
+                ),
+                scope_id,
+                id
+            ))
+            .await?;
+        let mut ids: Vec<i64> = rows.into_iter().map(|row| row.id).collect();
+        let index = before.and_then(|before| ids.iter().position(|&id| id == before)).unwrap_or(ids.len());
+        ids.insert(index, id);
+        self.write(sql!(
+            format!("UPDATE {table} SET position = o.key FROM json_each(?) AS o WHERE {table}.id = o.value"),
+            json!(ids).to_string()
+        ));
+        Ok(())
+    }
+
+    fn set_archived(&self, table: &str, id: i64, archived: bool) {
+        let time = if archived { NOW } else { "NULL" };
+        self.write(sql!(format!("UPDATE {table} SET archived_at = {time} WHERE id = ?"), id));
+    }
+
+    /// Only things in the archive can be deleted, so a wrong click never loses data.
+    fn delete_archived(&self, table: &str, id: i64, archived: bool) -> Result<()> {
+        if !archived {
+            return bad("Archive it first");
+        }
+        self.write(sql!(format!("DELETE FROM {table} WHERE id = ?"), id));
+        Ok(())
+    }
+}
+
+/// Trims a name and checks its length.
+fn name(value: &str) -> Result<&str> {
+    let value = value.trim();
+    match value.chars().count() {
+        0 => bad("The name is empty"),
+        1..=500 => Ok(value),
+        _ => bad("The name is longer than 500 characters"),
+    }
+}
+
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%SZ')";
+/// Puts a new row at the end.
+fn end_of(table: &str, scope: &str) -> String {
+    format!("(SELECT coalesce(max(position), -1) + 1 FROM {table} WHERE {scope})")
+}
+
+#[cfg(test)]
+mod tests;

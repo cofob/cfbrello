@@ -1,0 +1,89 @@
+use std::{process::Stdio, time::Duration};
+
+use cfbrello::{
+    app::App,
+    server::{Options, router},
+};
+use clap::Parser;
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    net::TcpListener,
+    process::{ChildStdin, ChildStdout, Command},
+    sync::Mutex,
+};
+
+pub enum Backend {
+    Server {
+        app: App,
+        dir: TempDir,
+    },
+    /// The process ends when `pipes` close.
+    Worker {
+        url: String,
+        pipes: Mutex<(ChildStdin, Lines<BufReader<ChildStdout>>)>,
+    },
+}
+
+impl Backend {
+    /// Starts a backend with empty data and returns its address.
+    pub async fn start(issuer: &str, owner: &str) -> (String, Self) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}");
+        if std::env::var("CFBRELLO_TEST_WORKER").is_ok() {
+            drop(listener);
+            return (url.clone(), Self::worker(url, port, issuer, owner).await);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_str().unwrap();
+        let options = ["cfbrello", "--public-url", &url, "--oidc-issuer", issuer, "--owner-sub", owner];
+        let options = options.into_iter().chain(["--max-upload-mb=1", "--data-dir", data]);
+        let app = Options::parse_from(options).open().unwrap();
+        let server = router(app.clone());
+        tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        (url, Self::Server { app, dir })
+    }
+
+    async fn worker(url: String, port: u16, issuer: &str, owner: &str) -> Self {
+        let variables = json!({
+            "CFBRELLO_OIDC_ISSUER": issuer,
+            "CFBRELLO_OWNER_SUB": owner,
+            "CFBRELLO_MAX_UPLOAD_MB": "1",
+        });
+        let mut process = Command::new("node")
+            .args(["cloudflare/test-server.mjs", &port.to_string(), &variables.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        let ready = async { while lines.next_line().await.unwrap().expect("the Worker starts") != "ready" {} };
+        tokio::time::timeout(Duration::from_secs(60), ready).await.expect("the Worker starts");
+        let pipes = Mutex::new((process.stdin.take().unwrap(), lines));
+        Self::Worker { url, pipes }
+    }
+
+    /// The number of stored files.
+    pub async fn blobs(&self) -> usize {
+        match self {
+            Self::Server { dir, .. } => std::fs::read_dir(dir.path().join("blobs")).unwrap().count(),
+            Self::Worker { pipes, .. } => {
+                let (input, output) = &mut *pipes.lock().await;
+                input.write_all(b"\n").await.unwrap();
+                output.next_line().await.unwrap().unwrap().parse().unwrap()
+            }
+        }
+    }
+
+    pub async fn clean_up(&self) {
+        match self {
+            Self::Server { app, .. } => app.clean_up().await.unwrap(),
+            Self::Worker { url, .. } => {
+                let answer = reqwest::get(format!("{url}/cdn-cgi/local/scheduled")).await.unwrap();
+                assert!(answer.status().is_success());
+            }
+        }
+    }
+}

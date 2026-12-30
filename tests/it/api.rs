@@ -1,0 +1,232 @@
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use reqwest::{Method, StatusCode, header};
+use serde_json::{Value, json};
+
+use crate::{Service, cookie, json, location};
+
+#[tokio::test]
+async fn only_the_owner_gets_in() {
+    let service = Service::start().await;
+    assert_eq!(service.get("/api/boards").await, json!([]));
+    let without = service.http.get(format!("{}/api/boards", service.url)).send().await.unwrap();
+    assert_eq!(without.status(), StatusCode::UNAUTHORIZED);
+
+    let other = Service::start_with_owner("another").await;
+    let answer = other.sign_in("/").await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    assert!(answer.headers().get(header::SET_COOKIE).is_none());
+    assert!(answer.text().await.unwrap().contains("ID of the account: owner"));
+}
+
+#[tokio::test]
+async fn sign_in_is_bound_to_the_browser_and_to_this_site() {
+    let service = Service::start().await;
+    for wrong in ["https://evil.example/", "//evil.example/", "/%5Cevil.example/", "evil"] {
+        assert_eq!(location(&service.sign_in(wrong).await), "/", "{wrong}");
+    }
+    let login = service.http.get(format!("{}/auth/login", service.url)).send().await.unwrap();
+    let provider = service.http.get(location(&login)).send().await.unwrap();
+    let callback = location(&provider);
+    assert_eq!(service.http.get(callback).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let with_cookie = || service.http.get(callback).header(header::COOKIE, cookie(&login, "cfbrello-login")).send();
+    assert_eq!(with_cookie().await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(with_cookie().await.unwrap().status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn changes_need_the_origin_of_the_site() {
+    let service = Service::start().await;
+    let post = || {
+        let request = service.http.post(format!("{}/api/cards", service.url));
+        request.header(header::COOKIE, &service.cookie).json(&json!({ "list_id": 1, "title": "x" }))
+    };
+    assert_eq!(post().send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    let foreign = post().header(header::ORIGIN, "https://evil.example");
+    assert_eq!(foreign.send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(post().header(header::ORIGIN, &service.url).send().await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn logout_ends_the_session() {
+    let service = Service::start().await;
+    let logout = service.request(Method::POST, "/auth/logout").send().await.unwrap();
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    let answer = service.request(Method::GET, "/api/me").send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn boards_work_over_rest() {
+    let service = Service::start().await;
+    let new = json!({ "name": "Home", "color": "green", "lists": ["Today", "Later"] });
+    let board = service.post("/api/boards", new).await["id"].clone();
+    let view = service.get(&format!("/api/boards/{board}")).await;
+    assert_eq!(view["lists"][1]["name"], "Later");
+    let card = service.card("Task").await;
+    let to = json!({ "list_id": view["lists"][0]["id"], "before": null });
+    service.post(&format!("/api/cards/{card}/move"), to).await;
+    let patch = service.request(Method::PATCH, &format!("/api/cards/{card}"));
+    json(patch.json(&json!({ "due": "2027-03-01", "done": true })).send().await.unwrap()).await;
+    let view = service.get(&format!("/api/boards/{board}")).await;
+    assert_eq!(view["lists"][0]["cards"][0]["due"], "2027-03-01");
+    assert_eq!(service.get("/api/due?from=2027-03-01&done=true").await[0]["board"], "Home");
+    let wrong = service.request(Method::PATCH, &format!("/api/cards/{card}")).json(&json!({ "due": "soon" }));
+    assert_eq!(wrong.send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(service.request(Method::GET, "/api/nothing").send().await.unwrap().status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn lists_have_rules() {
+    let service = Service::start().await;
+    let new = json!({ "name": "Home", "color": "green", "lists": ["To do", "Done"] });
+    let board = service.post("/api/boards", new).await["id"].clone();
+    let view = service.get(&format!("/api/boards/{board}")).await;
+    let [todo, done] = [0, 1].map(|index| view["lists"][index]["id"].clone());
+    let label = service.post("/api/labels", json!({ "name": "Shipped", "color": "red" })).await["id"].clone();
+    let patch = async |path: String, body| service.request(Method::PATCH, &path).json(&body).send().await.unwrap();
+    let rules = json!({ "mark_cards": "done", "add_label_id": label, "collects_done": true });
+    assert_eq!(json(patch(format!("/api/lists/{done}"), rules).await).await["collects_done"], true);
+    json(patch(format!("/api/lists/{todo}"), json!({ "mark_cards": "open" })).await).await;
+    let wrong = patch(format!("/api/lists/{todo}"), json!({ "collects_done": true })).await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+
+    let card = service.card("Task").await;
+    let path = format!("/api/cards/{card}");
+    let go = async |list: &Value| service.post(&format!("{path}/move"), json!({ "list_id": list })).await;
+    go(&done).await;
+    let view = service.get(&path).await;
+    assert_eq!((&view["done"], &view["labels"][0]["id"]), (&json!(true), &label));
+    assert_eq!(view["history"][0]["data"]["rule"], "Done");
+    go(&todo).await;
+    assert_eq!(service.get(&path).await["done"], false);
+    json(patch(path.clone(), json!({ "done": true })).await).await;
+    let view = service.get(&path).await;
+    assert_eq!((&view["done"], &view["list_id"]), (&json!(true), &done));
+
+    // Without its label, a list keeps its other rules. Another list can take the done cards.
+    service.request(Method::DELETE, &format!("/api/labels/{label}")).send().await.unwrap();
+    json(patch(format!("/api/lists/{todo}"), json!({ "mark_cards": "keep", "collects_done": true })).await).await;
+    let lists = service.get(&format!("/api/boards/{board}")).await["lists"].clone();
+    assert_eq!((&lists[0]["collects_done"], &lists[1]["collects_done"]), (&json!(true), &json!(false)));
+    assert_eq!((&lists[1]["add_label_id"], &lists[1]["mark_cards"]), (&Value::Null, &json!("done")));
+}
+
+#[tokio::test]
+async fn events_tell_about_changes() {
+    let service = Service::start().await;
+    let answer = service.request(Method::GET, "/api/events").send().await.unwrap();
+    let mut stream = answer.bytes_stream();
+    let mut read = async |expected: &str| {
+        let mut text = String::new();
+        while !text.contains(expected) {
+            let chunk = tokio::time::timeout(Duration::from_secs(10), stream.next()).await.expect("the event comes");
+            text += std::str::from_utf8(&chunk.unwrap().unwrap()).unwrap();
+        }
+        text
+    };
+    read("hello").await;
+    let card = service.card("Task").await;
+    let event = read("]}").await;
+    assert!(event.contains(&format!(r#"{{"boards":[0],"cards":[{card}]}}"#)), "{event}");
+
+    // After a break, the browser gets the changes that it missed.
+    let next = service.card("Next").await;
+    let request = service.request(Method::GET, "/api/events").header("last-event-id", "1");
+    let mut stream = request.send().await.unwrap().bytes_stream();
+    let mut text = String::new();
+    while !text.contains("]}") {
+        text += std::str::from_utf8(&stream.next().await.unwrap().unwrap()).unwrap();
+    }
+    assert!(text.contains("id: 2") && text.contains(&format!("[{next}]")), "{text}");
+}
+
+#[tokio::test]
+async fn attachments_have_safe_downloads() {
+    let service = Service::start().await;
+    let card = service.card("Task").await;
+    let upload = async |name: &str, body: Vec<u8>| {
+        let request = service.request(Method::POST, &format!("/api/cards/{card}/attachments?name={name}"));
+        request.body(body).send().await.unwrap()
+    };
+    let download = async |id: &serde_json::Value, range: Option<&str>| {
+        let request = service.request(Method::GET, &format!("/api/attachments/{id}/file"));
+        request
+            .headers(range.map(|range| (header::RANGE, range.parse().unwrap())).into_iter().collect())
+            .send()
+            .await
+            .unwrap()
+    };
+
+    let video = json(upload("..%2F%D0%B2%D0%B8%D0%B4%D0%B5%D0%BE.mp4", b"0123456789".to_vec()).await).await;
+    assert_eq!((video["name"].as_str(), video["size"].as_i64()), (Some("видео.mp4"), Some(10)));
+    let whole = download(&video["id"], None).await;
+    assert!(whole.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("inline"));
+    assert_eq!(whole.headers()[header::CONTENT_SECURITY_POLICY], "default-src 'none'; sandbox");
+    assert_eq!(whole.text().await.unwrap(), "0123456789");
+    for (range, expected, text) in
+        [("bytes=2-4", "bytes 2-4/10", "234"), ("bytes=8-", "bytes 8-9/10", "89"), ("bytes=-3", "bytes 7-9/10", "789")]
+    {
+        let part = download(&video["id"], Some(range)).await;
+        assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.headers()[header::CONTENT_RANGE], expected);
+        assert_eq!(part.text().await.unwrap(), text);
+    }
+    assert_eq!(download(&video["id"], Some("bytes=10-")).await.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+    for name in ["a.svg", "a.html", "a.pdf"] {
+        let file = json(upload(name, b"<svg/>".to_vec()).await).await;
+        let disposition = download(&file["id"], None).await.headers()[header::CONTENT_DISPOSITION].clone();
+        assert!(disposition.to_str().unwrap().starts_with("attachment"), "{name}");
+    }
+    assert_eq!(upload("big.bin", vec![0; 1024 * 1024 + 1]).await.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(service.get(&format!("/api/cards/{card}")).await["files"].as_array().unwrap().len(), 4);
+
+    let deleted = service.request(Method::DELETE, &format!("/api/attachments/{}", video["id"])).send().await.unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    if std::env::var("CFBRELLO_S3_BUCKET").is_ok() {
+        return;
+    }
+    let before = service.backend.blobs().await;
+    service.backend.clean_up().await;
+    assert_eq!(service.backend.blobs().await, before - 1);
+}
+
+#[tokio::test]
+async fn boards_can_have_a_picture() {
+    let service = Service::start().await;
+    let board = service.post("/api/boards", json!({ "name": "Home", "color": "blue" })).await["id"].clone();
+    let upload = |name: &str| service.request(Method::POST, &format!("/api/images?name={name}")).body("picture").send();
+    assert_eq!(upload("a.svg").await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let image = json(upload("a.png").await.unwrap()).await["id"].clone();
+    let patch = service.request(Method::PATCH, &format!("/api/boards/{board}")).json(&json!({ "image_id": image }));
+    assert_eq!(json(patch.send().await.unwrap()).await["image_id"], image);
+    let file = service.request(Method::GET, &format!("/api/images/{image}")).send().await.unwrap();
+    assert_eq!(file.headers()[header::CONTENT_TYPE], "image/png");
+    let gone = service.request(Method::DELETE, &format!("/api/backgrounds/{image}")).send().await.unwrap();
+    assert_eq!(gone.status(), StatusCode::NO_CONTENT);
+    assert_eq!(service.get("/api/boards").await[0]["image_id"], json!(null));
+}
+
+#[tokio::test]
+async fn preferences_are_saved() {
+    let service = Service::start().await;
+    let put = |body| service.request(Method::PUT, "/api/preferences").json(&body).send();
+    assert_eq!(put(json!({ "accent": "teal", "clock": "h24" })).await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert!(put(json!({ "accent": "nothing" })).await.unwrap().status().is_client_error());
+    let preferences = service.get("/api/me").await["preferences"].clone();
+    assert_eq!((&preferences["accent"], &preferences["density"]), (&json!("teal"), &json!("compact")));
+}
+
+#[tokio::test]
+async fn changes_at_the_same_time_are_all_stored() {
+    let service = Service::start().await;
+    let titles: Vec<String> = (0..6).map(|index| index.to_string()).collect();
+    futures_util::future::join_all(titles.iter().map(|title| service.card(title))).await;
+    let inbox = service.get("/api/inbox").await;
+    let mut stored: Vec<_> = inbox["cards"].as_array().unwrap().iter().map(|card| card["title"].clone()).collect();
+    stored.sort_by_key(|title| title.to_string());
+    assert_eq!(json!(stored), json!(titles));
+    assert_eq!(service.get("/api/me").await["revision"], 6);
+}

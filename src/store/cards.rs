@@ -1,0 +1,365 @@
+use serde::Deserialize;
+use serde_json::json;
+
+use super::*;
+
+const COLUMNS: &str = "c.id, c.list_id, c.title, c.due, c.done_at IS NOT NULL AS done,
+  c.archived_at IS NOT NULL AS archived, c.description <> '' AS has_description, c.cover_attachment_id AS cover,
+  (SELECT json_group_array(json_object('id', l.id, 'name', l.name, 'color', l.color) ORDER BY l.id)
+   FROM card_label cl JOIN label l ON l.id = cl.label_id WHERE cl.card_id = c.id) AS labels,
+  (SELECT count(*) FROM checklist_item i JOIN checklist k ON k.id = i.checklist_id
+   WHERE k.card_id = c.id AND i.done) AS checklist_done,
+  (SELECT count(*) FROM checklist_item i JOIN checklist k ON k.id = i.checklist_id
+   WHERE k.card_id = c.id) AS checklist_total,
+  (SELECT count(*) FROM comment WHERE card_id = c.id) AS comments,
+  (SELECT count(*) FROM attachment WHERE card_id = c.id) AS attachments,
+  list.name AS list, list.board_id, board.name AS board";
+const TABLES: &str = "FROM card c JOIN list ON list.id = c.list_id LEFT JOIN board ON board.id = list.board_id";
+/// Neither the card nor its list nor its board is in the archive.
+const VISIBLE: &str = "c.archived_at IS NULL AND list.archived_at IS NULL AND board.archived_at IS NULL";
+
+/// The fields of a card that only its own page shows.
+#[derive(Deserialize)]
+struct Texts {
+    description: String,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct Place {
+    card_id: i64,
+    board_id: Option<i64>,
+}
+
+/// Accepts a date or a date with minutes, and returns None for an empty string.
+fn parse_due(value: &str) -> Result<Option<String>> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.len() == 10
+        && let Ok(date) = value.parse::<jiff::civil::Date>()
+    {
+        return Ok(Some(date.to_string()));
+    }
+    if value.contains('T')
+        && let Ok(time) = value.parse::<jiff::civil::DateTime>()
+    {
+        return Ok(Some(time.strftime("%Y-%m-%dT%H:%M").to_string()));
+    }
+    bad("The due date must be YYYY-MM-DD or YYYY-MM-DDTHH:MM")
+}
+
+/// Turns user text into an FTS5 query in which every word is a prefix.
+fn fts_query(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| format!("\"{word}\"*"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl Store {
+    pub async fn located_card(&self, id: i64) -> Result<LocatedCard> {
+        self.db.one(sql!(format!("SELECT {COLUMNS} {TABLES} WHERE c.id = ?"), id)).await
+    }
+
+    pub(super) async fn cards_of(&self, list: i64) -> Result<Vec<Card>> {
+        let order = "WHERE c.list_id = ? AND c.archived_at IS NULL ORDER BY c.position, c.id";
+        self.db.all(sql!(format!("SELECT {COLUMNS} {TABLES} {order}"), list)).await
+    }
+
+    pub(super) async fn cards_of_board(&self, board: i64) -> Result<Vec<Card>> {
+        let order = "ORDER BY c.position, c.id";
+        self.db
+            .all(sql!(
+                format!("SELECT {COLUMNS} {TABLES} WHERE list.board_id = ? AND c.archived_at IS NULL {order}"),
+                board
+            ))
+            .await
+    }
+
+    pub async fn archived_cards(&self) -> Result<Vec<LocatedCard>> {
+        let order = "WHERE c.archived_at IS NOT NULL ORDER BY c.archived_at DESC, c.id DESC LIMIT 500";
+        self.db.all(sql!(format!("SELECT {COLUMNS} {TABLES} {order}"))).await
+    }
+
+    /// Cards with a due date from `from` to `to`. Both days are included.
+    pub async fn due_cards(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        include_done: bool,
+    ) -> Result<Vec<LocatedCard>> {
+        let query = format!(
+            "SELECT {COLUMNS} {TABLES} WHERE {VISIBLE} AND c.due IS NOT NULL AND (?1 IS NULL OR date(c.due) >= date(?1))
+             AND (?2 IS NULL OR date(c.due) <= date(?2)) AND (?3 OR c.done_at IS NULL) ORDER BY c.due, c.id LIMIT 1000"
+        );
+        self.db.all(sql!(query, from, to, include_done)).await
+    }
+
+    pub async fn search(&self, text: &str) -> Result<Vec<SearchHit>> {
+        let words = fts_query(text);
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query = format!(
+            "SELECT {COLUMNS}, snippet(card_fts, -1, '', '', '…', 16) AS snippet
+             {TABLES} JOIN card_fts ON card_fts.rowid = c.id
+             WHERE card_fts MATCH ? AND {VISIBLE} ORDER BY bm25(card_fts, 10, 2, 1) LIMIT 50"
+        );
+        self.db.all(sql!(query, words)).await
+    }
+
+    pub async fn card(&self, id: i64) -> Result<CardDetails> {
+        let card = self.located_card(id).await?;
+        let texts: Texts =
+            self.db.one(sql!("SELECT description, created_at, updated_at FROM card WHERE id = ?", id)).await?;
+        let history =
+            "SELECT id, actor, kind, data, created_at FROM activity WHERE card_id = ? ORDER BY id DESC LIMIT 100";
+        Ok(CardDetails {
+            card,
+            description: texts.description,
+            created_at: texts.created_at,
+            updated_at: texts.updated_at,
+            checklists: self.checklists(id).await?,
+            files: self.attachments(id).await?,
+            discussion: self.db.all(sql!("SELECT * FROM comment WHERE card_id = ? ORDER BY id", id)).await?,
+            history: self.db.all(sql!(history, id)).await?,
+        })
+    }
+
+    /// Returns the ID of the new card.
+    pub async fn create_card(&self, new: &NewCard) -> Result<i64> {
+        let list = self.list(new.list_id).await?;
+        let title = name(&new.title)?;
+        let id = self.next_id("card").await?;
+        self.write(sql!(
+            format!(
+                "INSERT INTO card (id, list_id, title, position) VALUES (?1, ?2, ?3, {})",
+                end_of("card", "list_id = ?2")
+            ),
+            id,
+            list.id,
+            title
+        ));
+        if new.top {
+            let first = self.cards_of(list.id).await?.first().map(|card| card.id);
+            self.reorder("card", "list_id", Some(list.id), id, first).await?;
+        }
+        if let Some(description) = &new.fields.description {
+            self.write(sql!("UPDATE card SET description = ? WHERE id = ?", description, id));
+        }
+        if let Some(due) = &new.fields.due {
+            self.write(sql!("UPDATE card SET due = ? WHERE id = ?", parse_due(due)?, id));
+        }
+        if let Some(labels) = &new.fields.label_ids {
+            self.set_labels(id, labels);
+        }
+        self.log_card(id, list.board_id, "created", json!({ "list": list.name }));
+        self.apply_rules(id, false, &list);
+        Ok(id)
+    }
+
+    pub(super) fn set_labels(&self, card: i64, labels: &[i64]) {
+        let labels = json!(labels).to_string();
+        self.write(sql!("DELETE FROM card_label WHERE card_id = ?", card));
+        self.write(sql!(
+            "INSERT INTO card_label (card_id, label_id) SELECT DISTINCT ?, value FROM json_each(?)",
+            card,
+            labels
+        ));
+    }
+
+    pub async fn update_card(&self, id: i64, patch: &CardPatch) -> Result<()> {
+        let LocatedCard { card: old, board_id: board, list: from, .. } = self.located_card(id).await?;
+        self.touch_card(id, board);
+        if let Some(title) = &patch.title {
+            let title = name(title)?;
+            if title != old.title {
+                self.write(sql!("UPDATE card SET title = ? WHERE id = ?", title, id));
+                self.log_card(id, board, "renamed", json!({ "from": old.title, "to": title }));
+            }
+        }
+        if let Some(description) = &patch.description {
+            let texts: Texts =
+                self.db.one(sql!("SELECT description, created_at, updated_at FROM card WHERE id = ?", id)).await?;
+            if texts.description != *description {
+                self.write(sql!("UPDATE card SET description = ? WHERE id = ?", description, id));
+                self.log_card(id, board, "described", json!({}));
+            }
+        }
+        if let Some(due) = &patch.due {
+            let due = parse_due(due)?;
+            if due != old.due {
+                self.write(sql!("UPDATE card SET due = ? WHERE id = ?", due, id));
+                self.log_card(id, board, "due_changed", json!({ "from": old.due, "to": due }));
+            }
+        }
+        if let Some(labels) = &patch.label_ids {
+            self.set_labels(id, labels);
+        }
+        if let Some(done) = patch.done.filter(|&done| done != old.done) {
+            self.set_done(id, board, done, None);
+            let archived = patch.archived.unwrap_or(old.archived);
+            if done
+                && !archived
+                && let Some(list) = self.collector(board).await?
+                && list.id != old.list_id
+            {
+                self.write(sql!("UPDATE card SET list_id = ? WHERE id = ?", list.id, id));
+                self.reorder("card", "list_id", Some(list.id), id, None).await?;
+                self.log_card(id, board, "moved", json!({ "from": from, "to": list.name, "rule": list.name }));
+                self.apply_rules(id, true, &list);
+            }
+        }
+        if let Some(cover) = patch.cover {
+            if cover != 0 && self.attachment(cover).await?.card_id != id {
+                return bad("The cover must be an attachment of this card");
+            }
+            self.write(sql!("UPDATE card SET cover_attachment_id = nullif(?, 0) WHERE id = ?", cover, id));
+        }
+        if let Some(archived) = patch.archived.filter(|&archived| archived != old.archived) {
+            self.set_archived("card", id, archived);
+            if !archived {
+                self.reorder("card", "list_id", Some(old.list_id), id, None).await?;
+            }
+            self.log_card(id, board, if archived { "archived" } else { "restored" }, json!({}));
+        }
+        Ok(())
+    }
+
+    /// Moves a card before another card, or to the end of the list.
+    pub async fn move_card(&self, id: i64, list_id: i64, before: Option<i64>) -> Result<()> {
+        let old = self.located_card(id).await?;
+        let list = self.list(list_id).await?;
+        self.touch_board(old.board_id);
+        self.write(sql!("UPDATE card SET list_id = ? WHERE id = ?", list_id, id));
+        self.reorder("card", "list_id", Some(list_id), id, before).await?;
+        if old.card.list_id == list_id {
+            self.touch_card(id, list.board_id);
+        } else {
+            self.log_card(id, list.board_id, "moved", json!({ "from": old.list, "to": list.name }));
+            self.apply_rules(id, old.card.done, &list);
+        }
+        Ok(())
+    }
+
+    /// Does what a list wants for a card that comes into it. One rule never starts another one.
+    fn apply_rules(&self, card: i64, done: bool, list: &List) {
+        if let Some(label) = list.add_label_id {
+            self.write(sql!("INSERT OR IGNORE INTO card_label (card_id, label_id) VALUES (?, ?)", card, label));
+        }
+        let wanted = match list.mark_cards {
+            Mark::Keep => done,
+            Mark::Done => true,
+            Mark::Open => false,
+        };
+        if wanted != done {
+            self.set_done(card, list.board_id, wanted, Some(&list.name));
+        }
+    }
+
+    /// `rule` is the list whose rule made the change.
+    fn set_done(&self, card: i64, board: Option<i64>, done: bool, rule: Option<&str>) {
+        let time = if done { NOW } else { "NULL" };
+        self.write(sql!(format!("UPDATE card SET done_at = {time} WHERE id = ?"), card));
+        self.log_card(card, board, if done { "done" } else { "reopened" }, json!({ "rule": rule }));
+    }
+
+    /// Deletes a card from the archive.
+    pub async fn delete_card(&self, id: i64) -> Result<()> {
+        let card = self.located_card(id).await?;
+        self.touch_card(id, card.board_id);
+        self.delete_archived("card", id, card.card.archived)
+    }
+
+    pub async fn labels(&self) -> Result<Vec<Label>> {
+        self.db.all(sql!("SELECT id, name, color FROM label ORDER BY id")).await
+    }
+
+    /// Creates a label, or changes an existing one.
+    pub async fn save_label(&self, id: Option<i64>, label: &str, color: Color) -> Result<Label> {
+        let name = name(label)?;
+        let id = match id {
+            Some(id) => {
+                self.db.one::<Id>(sql!("SELECT id FROM label WHERE id = ?", id)).await?;
+                self.write(sql!("UPDATE label SET name = ?, color = ? WHERE id = ?", name, color, id));
+                id
+            }
+            None => {
+                let id = self.next_id("label").await?;
+                self.write(sql!("INSERT INTO label (id, name, color) VALUES (?, ?, ?)", id, name, color));
+                id
+            }
+        };
+        self.touch_label_boards(id).await?;
+        Ok(Label { id, name: name.to_owned(), color })
+    }
+
+    pub async fn delete_label(&self, id: i64) -> Result<()> {
+        self.touch_label_boards(id).await?;
+        self.write(sql!("DELETE FROM label WHERE id = ?", id));
+        Ok(())
+    }
+
+    async fn touch_label_boards(&self, label: i64) -> Result<()> {
+        // The Inbox is always on the screen, so its event also reloads the labels.
+        self.touch_board(None);
+        let query = "SELECT DISTINCT card_id, board_id FROM card_label JOIN card ON card.id = card_id
+            JOIN list ON list.id = list_id WHERE label_id = ?";
+        for place in self.db.all::<Place>(sql!(query, label)).await? {
+            self.touch_board(place.board_id);
+        }
+        Ok(())
+    }
+
+    /// Returns the ID of the new comment.
+    pub async fn add_comment(&self, card: i64, body: &str) -> Result<i64> {
+        let body = comment_text(body)?;
+        let board = self.located_card(card).await?.board_id;
+        let id = self.next_id("comment").await?;
+        self.write(sql!(
+            "INSERT INTO comment (id, card_id, body, actor) VALUES (?, ?, ?, ?)",
+            id,
+            card,
+            body,
+            &*self.actor
+        ));
+        self.touch_card(card, board);
+        Ok(id)
+    }
+
+    pub async fn update_comment(&self, id: i64, body: &str) -> Result<()> {
+        let body = comment_text(body)?;
+        let place = self.place_of_comment(id).await?;
+        self.write(sql!(format!("UPDATE comment SET body = ?, edited_at = {NOW} WHERE id = ?"), body, id));
+        self.touch_card(place.card_id, place.board_id);
+        Ok(())
+    }
+
+    pub async fn delete_comment(&self, id: i64) -> Result<()> {
+        let place = self.place_of_comment(id).await?;
+        self.write(sql!("DELETE FROM comment WHERE id = ?", id));
+        self.touch_card(place.card_id, place.board_id);
+        Ok(())
+    }
+
+    pub async fn comment(&self, id: i64) -> Result<Comment> {
+        self.db.one(sql!("SELECT * FROM comment WHERE id = ?", id)).await
+    }
+
+    async fn place_of_comment(&self, id: i64) -> Result<Place> {
+        let query = "SELECT card_id, board_id FROM comment JOIN card ON card.id = card_id
+            JOIN list ON list.id = list_id WHERE comment.id = ?";
+        self.db.one(sql!(query, id)).await
+    }
+}
+
+fn comment_text(body: &str) -> Result<&str> {
+    match body.trim() {
+        "" => bad("The comment is empty"),
+        body => Ok(body),
+    }
+}

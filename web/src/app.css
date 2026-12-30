@@ -1,0 +1,890 @@
+/* Only the parts that the design system does not have. */
+
+/* Colors of boards, lists, and labels. The design system has no colors for categories. */
+[data-tone] {
+  --tone: light-dark(oklch(0.52 var(--chroma) var(--hue)), oklch(0.78 var(--chroma) var(--hue)));
+  --tone-soft: color-mix(in oklab, var(--tone) 16%, var(--cf-color-surface-raised));
+}
+[data-tone="gray"], :root[data-accent="gray"] { --hue: 260; --chroma: 0.015; }
+[data-tone="red"], :root[data-accent="red"] { --hue: 25; --chroma: 0.17; }
+[data-tone="orange"], :root[data-accent="orange"] { --hue: 50; --chroma: 0.14; }
+[data-tone="yellow"], :root[data-accent="yellow"] { --hue: 90; --chroma: 0.12; }
+[data-tone="green"], :root[data-accent="green"] { --hue: 148; --chroma: 0.14; }
+[data-tone="teal"], :root[data-accent="teal"] { --hue: 190; --chroma: 0.1; }
+[data-tone="blue"], :root[data-accent="blue"] { --hue: 240; --chroma: 0.13; }
+[data-tone="purple"], :root[data-accent="purple"] { --hue: 295; --chroma: 0.17; }
+[data-tone="pink"], :root[data-accent="pink"] { --hue: 350; --chroma: 0.17; }
+
+/* The preferences of the owner */
+:root[data-accent] {
+  --cf-color-accent: light-dark(oklch(0.48 var(--chroma) var(--hue)), oklch(0.78 var(--chroma) var(--hue)));
+  --cf-color-accent-hover: light-dark(oklch(0.4 var(--chroma) var(--hue)), oklch(0.85 calc(var(--chroma) * 0.8) var(--hue)));
+  --cf-color-accent-active: light-dark(oklch(0.3 var(--chroma) var(--hue)), oklch(0.9 calc(var(--chroma) * 0.6) var(--hue)));
+  --cf-color-accent-soft: light-dark(oklch(0.95 calc(var(--chroma) * 0.25) var(--hue)), oklch(0.29 calc(var(--chroma) * 0.45) var(--hue)));
+  --cf-color-accent-soft-hover: light-dark(oklch(0.9 calc(var(--chroma) * 0.4) var(--hue)), oklch(0.36 calc(var(--chroma) * 0.5) var(--hue)));
+  --cf-color-accent-contrast: light-dark(#fff, oklch(0.2 calc(var(--chroma) * 0.4) var(--hue)));
+  --cf-color-focus: light-dark(oklch(0.58 var(--chroma) var(--hue)), oklch(0.78 var(--chroma) var(--hue)));
+  --cf-color-marker: light-dark(oklch(0.84 calc(var(--chroma) * 0.7) var(--hue)), oklch(0.48 var(--chroma) var(--hue)));
+}
+:root[data-corners="square"] {
+  --cf-radius-xs: 0; --cf-radius-sm: 0; --cf-radius-md: 0; --cf-radius-lg: 0; --cf-radius-xl: 0; --cf-radius-2xl: 0;
+}
+:root[data-corners="round"] {
+  --cf-radius-xs: 0.375rem; --cf-radius-sm: 0.625rem; --cf-radius-md: 0.875rem; --cf-radius-lg: 1rem; --cf-radius-xl: 1.375rem; --cf-radius-2xl: 1.75rem;
+}
+:root { --list-width: 18rem; }
+:root[data-list-width="narrow"] { --list-width: 15rem; }
+:root[data-list-width="wide"] { --list-width: 23rem; }
+:root[data-hide-covers] .tile__cover { display: none; }
+
+/* The background of a board, on its page and on its tile */
+.backdrop {
+  background: linear-gradient(
+    160deg,
+    color-mix(in oklab, var(--tone) 22%, var(--cf-color-canvas)),
+    color-mix(in oklab, var(--tone) 7%, var(--cf-color-canvas)) 70%
+  );
+}
+.backdrop:is([data-style="plain"], [data-style="dots"], [data-style="grid"], [data-style="stripes"]) {
+  --line: color-mix(in oklab, var(--tone) 22%, transparent);
+  background: color-mix(in oklab, var(--tone) 12%, var(--cf-color-canvas));
+}
+.backdrop[data-style="dots"] { background-image: radial-gradient(var(--line) 1.5px, transparent 2px); background-size: 18px 18px; }
+.backdrop[data-style="grid"] {
+  background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+.backdrop[data-style="stripes"] {
+  --line: color-mix(in oklab, var(--tone) 9%, transparent);
+  background-image: repeating-linear-gradient(135deg, var(--line) 0 14px, transparent 14px 28px);
+}
+.backdrop[data-style="vivid"] {
+  background: linear-gradient(
+    135deg,
+    light-dark(oklch(0.72 var(--chroma) var(--hue)), oklch(0.36 var(--chroma) var(--hue))),
+    light-dark(oklch(0.78 var(--chroma) calc(var(--hue) + 55)), oklch(0.28 var(--chroma) calc(var(--hue) + 55)))
+  );
+}
+.backdrop[data-style="mesh"] {
+  background:
+    radial-gradient(at 15% 20%, color-mix(in oklab, var(--tone) 60%, transparent), transparent 55%),
+    radial-gradient(at 85% 10%, light-dark(oklch(0.8 var(--chroma) calc(var(--hue) + 60)), oklch(0.42 var(--chroma) calc(var(--hue) + 60))), transparent 50%),
+    radial-gradient(at 70% 90%, light-dark(oklch(0.84 var(--chroma) calc(var(--hue) - 50)), oklch(0.38 var(--chroma) calc(var(--hue) - 50))), transparent 55%),
+    color-mix(in oklab, var(--tone) 18%, var(--cf-color-canvas));
+}
+.backdrop[data-style="image"] {
+  --veil: color-mix(in srgb, var(--cf-color-canvas) var(--dim), transparent);
+  background: linear-gradient(var(--veil), var(--veil)), var(--image) center / cover var(--cf-color-surface-muted);
+}
+
+body {
+  overscroll-behavior: none;
+}
+
+/* The window: a bar, the panes, and on a phone the tabs. Only the panes scroll. */
+.app {
+  display: flex;
+  flex-direction: column;
+  block-size: 100dvh;
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+
+  & > .cf-navbar {
+    flex: none;
+    max-inline-size: none;
+    padding: max(var(--cf-space-2), env(safe-area-inset-top)) var(--cf-space-4) var(--cf-space-2);
+    border-block-end: 1px solid var(--cf-color-border);
+  }
+}
+
+.offline {
+  flex: none;
+  margin: 0;
+  padding: var(--cf-space-1) var(--cf-space-4);
+  background: var(--cf-color-warning-surface);
+  color: var(--cf-color-warning);
+  font-size: var(--cf-font-size-sm);
+  text-align: center;
+}
+
+.panes {
+  display: grid;
+  flex: 1;
+  container-type: normal;
+  grid-template: minmax(0, 1fr) / auto minmax(0, 1fr) auto;
+  min-block-size: 0;
+
+  & > .inbox {
+    grid-column: 1;
+    inline-size: 19rem;
+    min-block-size: 0;
+    padding: var(--cf-space-3);
+    border-inline-end: 1px solid var(--cf-color-border);
+    background: var(--cf-color-canvas);
+  }
+
+  & > * { grid-row: 1; }
+  /* It also lies below the open card, so it does not change when the card opens. */
+  & > .backdrop { grid-column: 2 / -1; }
+  & > main {
+    position: relative;
+    grid-column: 2;
+    min-block-size: 0;
+    overflow: auto;
+    outline: none;
+  }
+
+  & > .card-pane {
+    position: relative;
+    grid-column: 3;
+    inline-size: clamp(22rem, 36vw, 34rem);
+    min-block-size: 0;
+    background: var(--cf-color-surface-raised);
+    border-inline-start: 1px solid var(--cf-color-border);
+  }
+}
+
+/* An open foldable or a tablet: the board and the card share the width. */
+@media (max-width: 63.99rem) {
+  .panes > .card-pane { inline-size: 50vw; }
+}
+
+/* A phone: one thing at a time. */
+@media (max-width: 39.99rem) {
+  .app { padding-block-start: env(safe-area-inset-top); }
+  .panes > .card-pane {
+    position: fixed;
+    z-index: var(--cf-z-sticky);
+    inset: 0;
+    inline-size: auto;
+    border: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+}
+
+/* A screen with a vertical fold: nothing important lies on the hinge. */
+@media (horizontal-viewport-segments: 2) {
+  .panes:is([data-card], [data-inbox]) {
+    grid-template-columns: env(viewport-segment-width 0 0) env(viewport-segment-width 1 0);
+    column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0));
+
+    & > * { grid-column: 1; }
+    & > :is(.inbox, .card-pane) { position: static; inline-size: auto; border: 0; }
+    & > .card-pane { padding-inline: 0; }
+    & > .card-pane { grid-column: 2; }
+    & > .backdrop { grid-column: 1 / -1; }
+  }
+  .panes[data-inbox] > :is(main, .backdrop) { grid-column: 2; }
+}
+
+/* A half-open phone on a table: the board is above the fold and the card is below it. */
+@media (vertical-viewport-segments: 2) {
+  .panes[data-card] {
+    padding-block-end: env(viewport-segment-height 0 1);
+
+    & > .card-pane {
+      position: fixed;
+      z-index: var(--cf-z-sticky);
+      inset: env(viewport-segment-top 0 1) 0 0;
+      inline-size: auto;
+      padding-block-start: 0;
+    }
+  }
+}
+
+.tabs {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(5, 1fr);
+  align-items: center;
+  padding-block-end: env(safe-area-inset-bottom);
+  border-block-start: 1px solid var(--cf-color-border);
+  background: var(--cf-color-surface-raised);
+
+  & a {
+    display: grid;
+    gap: var(--cf-space-0-5);
+    justify-items: center;
+    padding-block: var(--cf-space-2);
+    color: var(--cf-color-text-muted);
+    font-size: var(--cf-font-size-xs);
+    text-decoration: none;
+    transition: color var(--cf-duration-fast);
+  }
+  & svg { inline-size: 1.375rem; block-size: 1.375rem; }
+  & a[aria-current] { color: var(--cf-color-accent); font-weight: var(--cf-font-weight-semibold); }
+  & i { display: grid; padding: var(--cf-space-0-5) var(--cf-space-4); border-radius: var(--cf-radius-full); }
+  & a[aria-current] i { background: var(--cf-color-accent-soft); }
+}
+
+.tabs__add {
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  border: 0;
+  border-radius: var(--cf-radius-full);
+  background: var(--cf-color-accent);
+  color: var(--cf-color-accent-contrast);
+  transition: scale var(--cf-duration-fast);
+
+  &:active { scale: 0.92; }
+}
+
+/* The small outer screen of a flip phone, or a phone on its side. */
+@media (max-height: 27rem) {
+  .tabs a { padding-block: var(--cf-space-1-5); }
+  .tabs a span { display: none; }
+  .tabs__add { inline-size: 2.25rem; block-size: 2.25rem; }
+}
+
+/* The keyboard of the phone is open. */
+@media (max-width: 39.99rem) {
+  .app:has(.panes :is(textarea, input:not([type="checkbox"], [type="radio"]), [contenteditable]):focus) .tabs { display: none; }
+}
+
+.center {
+  display: grid;
+  place-items: center;
+  min-block-size: 100%;
+  padding: var(--cf-space-6);
+
+  #app > & { min-block-size: 100dvh; }
+}
+
+.consent { inline-size: min(100%, 28rem); }
+
+.page {
+  max-inline-size: 72rem;
+  margin-inline: auto;
+  padding: var(--cf-space-6) var(--cf-space-4) var(--cf-space-12);
+}
+.page--narrow { max-inline-size: 46rem; }
+.page__header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cf-space-3);
+  align-items: center;
+  justify-content: space-between;
+  margin-block-end: var(--cf-space-5);
+}
+
+/* All boards */
+.boards {
+  display: grid;
+  gap: var(--cf-space-3);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & li {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    align-content: space-between;
+    grid-template-columns: 1fr auto;
+    min-block-size: 7rem;
+    padding: var(--cf-space-4);
+    border: 1px solid color-mix(in oklab, var(--tone) 35%, transparent);
+    border-radius: var(--cf-radius-xl);
+    transition: translate var(--cf-duration-normal) var(--cf-ease-emphasized), box-shadow var(--cf-duration-normal);
+  }
+  & li:hover { translate: 0 -2px; box-shadow: var(--cf-shadow-md); }
+  & .backdrop { position: absolute; z-index: -1; inset: 0; border-radius: inherit; }
+  & li > :is(a, span) { justify-self: start; }
+  & li > a {
+    grid-column: 1 / -1;
+    color: var(--cf-color-text-strong);
+    font-size: var(--cf-font-size-lg);
+    font-weight: var(--cf-font-weight-semibold);
+    overflow-wrap: anywhere;
+    text-decoration: none;
+  }
+  /* The whole tile is the target of the link. */
+  & li > a::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+  & span { align-self: center; color: var(--cf-color-text-muted); font-size: var(--cf-font-size-sm); }
+  & button { position: relative; z-index: 1; }
+}
+
+/* One board */
+.board { display: flex; flex-direction: column; block-size: 100%; }
+.board__header {
+  display: flex;
+  flex: none;
+  gap: var(--cf-space-1);
+  align-items: center;
+  align-self: start;
+  margin: var(--cf-space-2) var(--cf-space-3) 0;
+  border-radius: var(--cf-radius-md);
+}
+/* The same space with and without a surface, so the text does not move when the style changes. */
+.board__header, .lists__new { padding-inline: var(--cf-space-2); }
+/* Text on a strong background needs a quiet surface. */
+main:is([data-look="image"], [data-look="vivid"], [data-look="mesh"]) :is(.board__header, .lists__new),
+.boards li:is([data-look="image"], [data-look="vivid"], [data-look="mesh"]) > :is(a, span) {
+  padding-inline: var(--cf-space-2);
+  border-radius: var(--cf-radius-md);
+  background: color-mix(in oklab, var(--cf-color-surface-raised) 82%, transparent);
+  color: var(--cf-color-text-strong);
+}
+/* Not for `.boards`: a filter would keep the target of the link inside its text. */
+main:is([data-look="image"], [data-look="vivid"], [data-look="mesh"]) :is(.board__header, .lists__new) { backdrop-filter: blur(12px); }
+.single {
+  block-size: 100%;
+  max-inline-size: 36rem;
+  margin-inline: auto;
+  padding: var(--cf-space-3);
+}
+
+.lists {
+  position: relative;
+  display: flex;
+  flex: 1;
+  gap: var(--cf-space-3);
+  align-items: start;
+  min-block-size: 0;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  padding: var(--cf-space-3);
+  scroll-padding-inline: var(--cf-space-3);
+}
+.lists__item {
+  display: flex;
+  flex: 0 0 var(--list-width);
+  max-block-size: 100%;
+
+  & > * { flex: 1; min-inline-size: 0; }
+}
+.lists .lists__new { flex-basis: auto; }
+
+@media (max-width: 63.99rem) {
+  .lists { scroll-snap-type: x mandatory; }
+  .lists__item { flex-basis: min(86%, calc(var(--list-width) + 2rem)); scroll-snap-align: start; }
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  max-block-size: 100%;
+  padding: 0;
+  background: color-mix(in oklab, var(--tone) 9%, var(--cf-color-surface));
+  box-shadow: var(--cf-shadow-xs);
+
+  :root[data-list-surface="glass"] .board & {
+    background: color-mix(in oklab, color-mix(in oklab, var(--tone) 9%, var(--cf-color-surface)) 62%, transparent);
+    backdrop-filter: blur(14px) saturate(1.3);
+  }
+
+  & .cf-board__header {
+    flex: none;
+    gap: var(--cf-space-1);
+    padding: var(--cf-space-2) var(--cf-space-2) var(--cf-space-1) var(--cf-space-4);
+  }
+  & .cf-board__title { flex: 1; }
+  & .column__rules { display: inline-flex; color: var(--cf-color-text-muted); & svg { inline-size: 0.875rem; block-size: 0.875rem; } }
+  & [data-handle] { cursor: grab; }
+  & .cf-board__list {
+    position: relative;
+    align-content: start;
+    grid-template-columns: minmax(0, 1fr);
+    min-block-size: 0.5rem;
+    overflow: hidden auto;
+    overscroll-behavior-y: contain;
+    padding: var(--cf-space-1) var(--cf-space-2);
+    scrollbar-width: thin;
+  }
+  & .cf-board__empty { margin: 0; padding: 0 var(--cf-space-4); }
+  & > :is(.add, .add-button) { flex: none; margin: var(--cf-space-2); }
+}
+
+/* Cards */
+.cf-board__card {
+  -webkit-touch-callout: none;
+  user-select: none;
+  touch-action: manipulation;
+  transition: box-shadow var(--cf-duration-normal), border-color var(--cf-duration-normal);
+
+  &:hover { border-color: var(--cf-color-border-strong); box-shadow: var(--cf-shadow-sm); }
+}
+.cf-board__card:has(.tile) { cursor: grab; }
+
+.tile__cover {
+  inline-size: calc(100% + var(--cf-space-3) * 2 + var(--cf-space-1) + var(--cf-control-height-xs));
+  max-inline-size: none;
+  max-block-size: 11rem;
+  margin: calc(var(--cf-space-3) * -1) calc(var(--cf-space-3) * -1) var(--cf-space-1);
+  border-radius: var(--cf-radius-lg) var(--cf-radius-lg) 0 0;
+  object-fit: cover;
+}
+.cf-board__card:has(.tile__cover) .cf-board__move { background: var(--cf-color-surface-raised); }
+.tile__title { display: flex; gap: var(--cf-space-2); align-items: start; }
+.tile__title > span { flex: 1; min-inline-size: 0; }
+.tile__title a {
+  /* The line grows through the text when the card is done. */
+  background: linear-gradient(currentcolor, currentcolor) 0 55% / 0 1px no-repeat;
+  transition: background-size var(--cf-duration-slow) var(--cf-ease-standard), color var(--cf-duration-slow);
+}
+.tile[data-done] .tile__title a { background-size: 100% 1px; color: var(--cf-color-text-muted); }
+.tile__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cf-space-1) var(--cf-space-3);
+  color: var(--cf-color-text-muted);
+  font-size: var(--cf-font-size-xs);
+
+  & > span { display: inline-flex; gap: var(--cf-space-1); align-items: center; font-variant-numeric: tabular-nums; }
+  & [data-complete] { color: var(--cf-color-success); }
+}
+:is(.tile__facts, .due, .picker, .add-button) svg { flex: none; inline-size: 1em; block-size: 1em; }
+
+.done {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: none;
+  place-items: center;
+  block-size: 1lh;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+
+  /* A finger needs a larger target than the circle. */
+  &::after { content: ""; position: absolute; inset: -0.5rem; }
+}
+.done__circle {
+  display: grid;
+  place-items: center;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  border: 1.5px solid var(--cf-color-border-strong);
+  border-radius: var(--cf-radius-full);
+  color: var(--cf-color-surface-raised);
+  transition: background-color var(--cf-duration-normal), border-color var(--cf-duration-normal), scale var(--cf-duration-slow) var(--cf-ease-emphasized);
+
+  & svg { inline-size: 0.75rem; block-size: 0.75rem; stroke-width: 3.5; stroke-dasharray: 24; stroke-dashoffset: 24; transition: stroke-dashoffset var(--cf-duration-slow) var(--cf-ease-standard); }
+  .done:hover & { border-color: var(--cf-color-success); }
+  .done:active & { scale: 0.8; }
+  .done[aria-checked="true"] & { border-color: var(--cf-color-success); background: var(--cf-color-success); }
+  .done[aria-checked="true"] & svg { stroke-dashoffset: 0; }
+}
+
+.labels { display: flex; flex-wrap: wrap; gap: var(--cf-space-1); margin: 0; padding: 0; list-style: none; }
+.label {
+  padding: 0 var(--cf-space-2);
+  border-radius: var(--cf-radius-full);
+  background: var(--tone-soft);
+  color: color-mix(in oklab, var(--tone) 80%, var(--cf-color-text-strong));
+  font-size: var(--cf-font-size-xs);
+  font-weight: var(--cf-font-weight-semibold);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.due {
+  display: inline-flex;
+  gap: var(--cf-space-1);
+  align-items: center;
+  border-radius: var(--cf-radius-sm);
+  white-space: nowrap;
+
+  &[data-state="overdue"] { padding-inline: var(--cf-space-1); background: var(--cf-color-danger-surface); color: var(--cf-color-danger); }
+  &[data-state="today"] { padding-inline: var(--cf-space-1); background: var(--cf-color-warning-surface); color: var(--cf-color-warning); }
+  &[data-state="done"] { color: var(--cf-color-success); }
+}
+
+/* A dragged card or list: its picture follows the pointer, and an empty frame shows its place. */
+.ghost {
+  position: fixed;
+  z-index: var(--cf-z-popover);
+  margin: 0;
+  box-shadow: var(--cf-shadow-lg);
+  border-radius: var(--cf-radius-lg);
+  pointer-events: none;
+}
+[data-item][data-dragged] {
+  border-radius: var(--cf-radius-lg);
+  opacity: 1;
+  outline: 2px dashed color-mix(in oklab, var(--cf-color-accent) 55%, transparent);
+  outline-offset: -2px;
+  background: var(--cf-color-accent-soft);
+  box-shadow: none;
+
+  & > * { visibility: hidden; }
+}
+.lists__item[data-dragged] { border-radius: var(--cf-radius-xl); }
+:root[data-dragging] {
+  cursor: grabbing;
+  user-select: none;
+
+  & :is(.cf-board__card, [data-handle]) { cursor: grabbing; }
+  & .lists { scroll-snap-type: none; }
+}
+
+/* Buttons that look like the text around them */
+.add-button, .picker {
+  display: inline-flex;
+  gap: var(--cf-space-1-5);
+  align-items: center;
+  min-block-size: var(--cf-control-height-md);
+  padding: var(--cf-space-1) var(--cf-space-2);
+  border: 0;
+  border-radius: var(--cf-radius-md);
+  background: none;
+  color: var(--cf-color-text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--cf-font-size-sm);
+  text-align: start;
+  transition: background-color var(--cf-duration-fast), color var(--cf-duration-fast);
+
+  &:hover { background: color-mix(in oklab, var(--cf-color-text) 8%, transparent); color: var(--cf-color-text-strong); }
+}
+.add-button--frame { inline-size: 100%; min-block-size: 4rem; border: 1px dashed var(--cf-color-border-strong); justify-content: center; }
+.picker { min-block-size: var(--cf-control-height-sm); border: 1px solid var(--cf-color-border); }
+.picker--title, .picker--place { border-color: transparent; }
+.picker--place { max-inline-size: 100%; & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+
+.add textarea { inline-size: 100%; resize: none; }
+.add__actions { display: flex; gap: var(--cf-space-1); margin-block-start: var(--cf-space-1-5); }
+
+/* The open card */
+.card-pane__surface {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+
+  &[data-dropping] { outline: 3px dashed var(--cf-color-accent); outline-offset: -8px; }
+}
+.card-pane__bar {
+  display: flex;
+  flex: none;
+  gap: var(--cf-space-1);
+  align-items: center;
+  padding: var(--cf-space-2) var(--cf-space-3);
+  border-block-end: 1px solid var(--cf-color-border);
+}
+.card-pane__bar > :first-child { flex: 0 1 auto; min-inline-size: 0; margin-inline-end: auto; }
+.card-pane__body {
+  flex: 1;
+  min-block-size: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: var(--cf-space-4) var(--cf-space-4) calc(var(--cf-space-8) + env(safe-area-inset-bottom));
+
+  & > .cf-stack > section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--cf-space-2); justify-items: start; }
+  & > .cf-stack > section > * { max-inline-size: 100%; }
+}
+.card-pane__title {
+  display: flex;
+  gap: var(--cf-space-3);
+  font-size: var(--cf-font-size-xl);
+  line-height: var(--cf-line-height-snug);
+
+  & textarea {
+    flex: 1;
+    min-inline-size: 0;
+    field-sizing: content;
+    padding: 0;
+    border: 0;
+    border-radius: var(--cf-radius-sm);
+    background: none;
+    color: var(--cf-color-text-strong);
+    font: inherit;
+    font-weight: var(--cf-font-weight-semibold);
+    resize: none;
+  }
+  &[data-done] textarea { color: var(--cf-color-text-muted); }
+}
+.card-pane__tools { display: flex; flex-wrap: wrap; gap: var(--cf-space-2); }
+.description { inline-size: 100%; cursor: text; }
+.description-editor { display: grid; gap: var(--cf-space-2); inline-size: 100%; justify-items: start; & > :first-child { inline-size: 100%; } }
+
+.plain {
+  flex: 1;
+  min-inline-size: 0;
+  padding: var(--cf-space-1);
+  border: 0;
+  border-radius: var(--cf-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+
+  &:hover { background: var(--cf-color-surface-muted); }
+}
+.checklist {
+  inline-size: 100%;
+
+  & > :is(.cf-progress, ul, .add, .add-button, .checklist__header) { inline-size: 100%; }
+  & ul { display: grid; margin: 0; padding: 0; list-style: none; }
+  & li { display: flex; gap: var(--cf-space-1); align-items: center; }
+  & li .plain { transition: color var(--cf-duration-slow); }
+  & li[data-done] .plain { color: var(--cf-color-text-muted); text-decoration: line-through; }
+}
+.checklist__header { display: flex; align-items: center; color: var(--cf-color-text-strong); font-weight: var(--cf-font-weight-semibold); }
+
+.pictures {
+  display: grid;
+  gap: var(--cf-space-2);
+  grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & img { display: block; inline-size: 100%; aspect-ratio: 4 / 3; border-radius: var(--cf-radius-md); object-fit: cover; }
+}
+.card-pane__body :is(.cf-lightbox, .cf-attachment-list, .discussion > ul, .discussion > form) { inline-size: 100%; }
+.discussion > ul { display: grid; gap: var(--cf-space-3); margin: 0; padding: 0; list-style: none; }
+.comment { padding: var(--cf-space-3); border-radius: var(--cf-radius-lg); background: var(--cf-color-surface-muted); }
+.comment__actions { display: flex; margin: var(--cf-space-1) 0 0 calc(var(--cf-space-2) * -1); }
+
+/* Forms */
+.colors .colors__default { background: conic-gradient(light-dark(#0369a1, #38bdf8) 0 100%); }
+.choices {
+  display: grid;
+  gap: var(--cf-space-2);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: center;
+  max-inline-size: 20rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  & legend { margin-block-end: var(--cf-space-1); }
+  & > .cf-button { grid-column: 1 / -1; justify-self: start; }
+}
+.choice {
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--cf-color-text-muted);
+  font: inherit;
+  font-size: var(--cf-font-size-xs);
+
+  & > button:first-child { display: block; inline-size: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+  & > .cf-icon-button { position: absolute; inset: 2px 2px auto auto; }
+  &:is(button) { cursor: pointer; }
+}
+.choice__picture {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 3 / 2;
+  border: 1px solid var(--cf-color-border);
+  border-radius: var(--cf-radius-md);
+  object-fit: cover;
+
+  [aria-pressed="true"] > & { outline: 2px solid var(--cf-color-accent); outline-offset: 2px; }
+}
+.colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cf-space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  & legend { margin-block-end: var(--cf-space-1); }
+  & input {
+    appearance: none;
+    display: block;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    margin: 0;
+    border: 3px solid var(--cf-color-surface-raised);
+    border-radius: var(--cf-radius-full);
+    background: var(--tone);
+    box-shadow: 0 0 0 1px var(--cf-color-border);
+    cursor: pointer;
+    transition: scale var(--cf-duration-normal) var(--cf-ease-emphasized), box-shadow var(--cf-duration-normal);
+  }
+  & input:checked { box-shadow: 0 0 0 2px var(--cf-color-text-strong); scale: 1.08; }
+}
+.label-choice {
+  display: grid;
+  max-block-size: 16rem;
+  margin: 0;
+  overflow: auto;
+  padding: 0;
+  list-style: none;
+
+  & li { padding: var(--cf-space-1) var(--cf-space-2); border-inline-start: 4px solid var(--tone); }
+  & li + li { margin-block-start: var(--cf-space-1); }
+}
+.label-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & li { display: flex; gap: var(--cf-space-1); align-items: center; padding-block: var(--cf-space-1); }
+  & .label { margin-inline-end: auto; font-size: var(--cf-font-size-sm); }
+}
+
+/* The planner */
+.planner { display: grid; gap: var(--cf-space-5); align-items: start; grid-template-columns: minmax(0, 1fr); }
+.planner > .page__header { margin: 0; }
+.planner__marks { display: grid; gap: 2px; }
+.planner__mark {
+  overflow: hidden;
+  padding-inline: var(--cf-space-1);
+  border-radius: var(--cf-radius-xs);
+  background: var(--cf-color-accent-soft);
+  color: var(--cf-color-text);
+  font-size: var(--cf-font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &[data-state="overdue"] { background: var(--cf-color-danger-surface); color: var(--cf-color-danger); }
+  &[data-state="done"] { background: var(--cf-color-success-surface); color: var(--cf-color-success); text-decoration: line-through; }
+}
+.planner[data-target] .cf-calendar__day:has([data-target]) { outline: 2px dashed var(--cf-color-accent); background: var(--cf-color-accent-soft); }
+.planner__days {
+  display: grid;
+  gap: var(--cf-space-5);
+
+  & > section > ul { display: grid; gap: var(--cf-space-2); margin: var(--cf-space-2) 0 0; padding: 0; list-style: none; }
+}
+.planner__card { display: grid; flex: 1; gap: var(--cf-space-1); min-inline-size: 0; }
+@media (min-width: 52rem) {
+  .planner { grid-template-columns: minmax(0, 1fr) 19rem; }
+  .planner > .page__header { grid-column: 1 / -1; }
+}
+/* On a narrow screen, a day has only space for points. */
+@media (max-width: 39.99rem) {
+  .planner .cf-calendar:has(.cf-calendar__content) .cf-calendar__day { min-block-size: 3rem; }
+  .planner__marks { display: flex; flex-wrap: wrap; justify-content: center; }
+  .planner__mark { inline-size: 6px; block-size: 6px; padding: 0; border-radius: var(--cf-radius-full); background: var(--cf-color-accent); font-size: 0; }
+  .planner__mark[data-state="overdue"] { background: var(--cf-color-danger); }
+  .planner__mark[data-state="done"] { background: var(--cf-color-success); }
+  .planner__more { display: none; }
+}
+
+/*
+ * View transitions. Backgrounds and contents are different layers: a background moves, grows, or stays,
+ * and above it the old content goes away before the new content comes.
+ */
+:root[data-transition] {
+  & .app > .cf-navbar { view-transition-name: bar; }
+  & .app > .tabs { view-transition-name: tabs; }
+  & .tabs a[aria-current] i { view-transition-name: tab; }
+  & .panes > .backdrop { view-transition-name: board; }
+  & .panes > main { view-transition-name: page; }
+  /* Lists have another place on the screen than a page, so one does not move to the other. */
+  & .panes > main[data-look] { view-transition-name: lists; }
+  & .panes > .inbox { view-transition-name: inbox; }
+  /* The list in the side pane becomes the list of the Inbox page. */
+  & :is(.inbox, .single) > .column { view-transition-name: inbox-list; }
+  & .panes > .card-pane { view-transition-name: card; }
+  & .cf-popover:popover-open { view-transition-name: popover; }
+  & .cf-toast-viewport { view-transition-name: toasts; }
+}
+/* Next to an open card, a page has less space. Its parts go to their new places. */
+:root:is([data-transition="card-open"], [data-transition="card-close"]) {
+  & .boards > li { view-transition-name: var(--tile); view-transition-class: part tile; }
+  & .page__header > :first-child { view-transition-name: page-title; view-transition-class: part; }
+  & .page__header > :last-child:not(:first-child) { view-transition-name: page-action; view-transition-class: part; }
+  & .planner__month { view-transition-name: page-month; view-transition-class: part; }
+  & .planner__days { view-transition-name: page-days; view-transition-class: part; }
+}
+:root[data-transition="month"] .planner__month { view-transition-name: part; }
+:root[data-transition="tab"] [role="tabpanel"] { view-transition-name: part; }
+
+::view-transition { pointer-events: none; }
+::view-transition-group(*) { animation-duration: 300ms; animation-timing-function: var(--cf-ease-emphasized); }
+::view-transition-group(board) { z-index: 1; overflow: clip; }
+::view-transition-group(page), ::view-transition-group(lists) { z-index: 2; }
+::view-transition-group(part) { z-index: 3; }
+::view-transition-group(inbox) { z-index: 3; }
+::view-transition-group(inbox-list) { z-index: 4; overflow: clip; }
+::view-transition-group(card) { z-index: 5; overflow: clip; }
+::view-transition-group(bar), ::view-transition-group(tabs) { z-index: 6; }
+::view-transition-group(tab) { z-index: 7; }
+::view-transition-group(popover), ::view-transition-group(toasts) { z-index: 8; }
+
+::view-transition-group(*.part) { z-index: 3; overflow: clip; }
+::view-transition-group(*.tile) { border-radius: var(--cf-radius-xl); }
+/* The card is a solid sheet between its tile and its pane, and only its content fades. */
+:root[data-morph]::view-transition-group(card) {
+  border-radius: var(--cf-radius-md);
+  background: var(--cf-color-surface-raised);
+  box-shadow: var(--cf-shadow-lg);
+}
+
+::view-transition-image-pair(*) { isolation: auto; }
+::view-transition-old(*), ::view-transition-new(*) {
+  /* Pictures keep their size. Only the frame around them grows and shrinks. */
+  inline-size: auto;
+  block-size: auto;
+  mix-blend-mode: normal;
+}
+::view-transition-old(*) { animation: vt-out 110ms var(--cf-ease-standard) both; }
+::view-transition-new(*) { animation: vt-in 240ms var(--cf-ease-standard) 60ms both; }
+
+/* A background has no text, so it can stretch. */
+::view-transition-old(board), ::view-transition-new(board) { inline-size: 100%; block-size: 100%; object-fit: cover; }
+::view-transition-old(board) { animation: vt-stay 300ms both; }
+::view-transition-new(board) { animation: vt-in 240ms var(--cf-ease-standard) both; }
+::view-transition-old(board):only-child { animation: vt-out 240ms var(--cf-ease-standard) both; }
+
+/* The old picture stays below the new one, so nothing shines through. */
+::view-transition-old(*.part) { animation: vt-stay 300ms both; }
+::view-transition-new(*.part) { animation: vt-in 160ms var(--cf-ease-standard) both; }
+
+/* These parts look the same before and after. */
+::view-transition-old(root), ::view-transition-old(bar), ::view-transition-old(tabs), ::view-transition-old(tab),
+::view-transition-old(inbox), ::view-transition-old(inbox-list) { display: none; }
+::view-transition-new(root), ::view-transition-new(bar), ::view-transition-new(tabs), ::view-transition-new(tab),
+::view-transition-new(inbox), ::view-transition-new(inbox-list) { animation: none; }
+
+/* Panes without a counterpart slide in and out at their edge. */
+::view-transition-new(card):only-child { animation: vt-slide 300ms var(--cf-ease-emphasized) both; --from: 100% 0; }
+::view-transition-old(card):only-child { animation: vt-slide 300ms var(--cf-ease-emphasized) reverse both; --from: 100% 0; }
+::view-transition-new(inbox):only-child, ::view-transition-new(inbox-list):only-child { animation: vt-in 300ms var(--cf-ease-emphasized) both; --from: -3rem 0; }
+::view-transition-old(inbox):only-child, ::view-transition-old(inbox-list):only-child { display: block; animation: vt-out 200ms var(--cf-ease-standard) both; --from: -3rem 0; }
+@media (max-width: 39.99rem) {
+  ::view-transition-new(card):only-child, ::view-transition-old(card):only-child { --from: 0 100%; }
+}
+
+/*
+ * Around a card that opens or closes, the page stays still. While it opens, the old and wider board is still below.
+ * Other pages have a new layout in the smaller space, so the old one would show through.
+ */
+:root[data-transition="card-open"]::view-transition-group(page),
+:root[data-transition="card-open"]::view-transition-group(lists),
+:root[data-transition="card-close"]::view-transition-group(page),
+:root[data-transition="card-close"]::view-transition-group(lists) { animation: none; }
+:root[data-transition="card-open"]::view-transition-old(lists) { animation: vt-stay 300ms both; }
+:root[data-transition="card-open"]::view-transition-old(page),
+:root[data-transition="card-close"]::view-transition-old(page),
+:root[data-transition="card-close"]::view-transition-old(lists),
+:root[data-transition="inbox"]::view-transition-old(page),
+:root[data-transition="inbox"]::view-transition-old(lists) { display: none; }
+:root[data-transition="card-open"]::view-transition-new(page),
+:root[data-transition="card-open"]::view-transition-new(lists),
+:root[data-transition="card-close"]::view-transition-new(page),
+:root[data-transition="card-close"]::view-transition-new(lists),
+:root[data-transition="inbox"]::view-transition-new(page),
+:root[data-transition="inbox"]::view-transition-new(lists) { animation: none; }
+
+/* A change of the appearance is one soft fade. */
+:root[data-transition="look"]::view-transition-old(*) { display: block; animation: vt-stay 300ms both; }
+:root[data-transition="look"]::view-transition-new(*) { animation: vt-in 300ms both; }
+/* The lists have transparent areas, so the old picture must go while the new one comes. What is equal in both stays solid. */
+:root[data-transition="look"]::view-transition-image-pair(lists) { isolation: isolate; }
+:root[data-transition="look"]::view-transition-old(lists) { animation: vt-out 300ms both; mix-blend-mode: plus-lighter; }
+:root[data-transition="look"]::view-transition-new(lists) { mix-blend-mode: plus-lighter; }
+
+/* The next page, month, or tab comes from its side. */
+:root[data-transition="page"]::view-transition-new(page), :root[data-transition="page"]::view-transition-new(lists) { --from: calc(var(--shift) * 1.5rem) 0; animation-timing-function: var(--cf-ease-emphasized); }
+:root[data-transition="month"]::view-transition-old(part), :root[data-transition="tab"]::view-transition-old(part) { --from: calc(var(--shift) * -1.5rem) 0; }
+:root[data-transition="month"]::view-transition-new(part), :root[data-transition="tab"]::view-transition-new(part) { --from: calc(var(--shift) * 1.5rem) 0; animation-timing-function: var(--cf-ease-emphasized); }
+:root[data-transition="month"]::view-transition-old(page), :root[data-transition="tab"]::view-transition-old(page) { display: none; }
+:root[data-transition="month"]::view-transition-new(page), :root[data-transition="tab"]::view-transition-new(page) { animation: none; }
+
+@keyframes vt-slide { from { translate: var(--from); } }
+@keyframes vt-stay { from { opacity: 1; } }
+@keyframes vt-in { from { opacity: 0; translate: var(--from, 0 0); } }
+@keyframes vt-out { to { opacity: 0; translate: var(--from, 0 0); } }

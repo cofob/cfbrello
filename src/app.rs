@@ -1,0 +1,181 @@
+use std::{ops::Deref, sync::Arc, time::Duration};
+
+use bytes::Bytes;
+use futures_util::Stream;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::{
+    config::Config,
+    db::{Db, sql},
+    error::{Error, Result, bad},
+    platform::{Blobs, Cache, Http, Signal},
+    secret,
+    store::{Attachment, Image, NewBlob, Store},
+};
+
+/// The actor of changes in the browser.
+pub const OWNER: &str = "ui";
+const DAY: i64 = 24 * 60 * 60;
+
+pub struct State {
+    pub config: Config,
+    pub db: Db,
+    pub blobs: Blobs,
+    pub http: Http,
+    pub cache: Cache,
+    pub signal: Signal,
+}
+
+#[derive(Clone)]
+pub struct App(Arc<State>);
+
+impl Deref for App {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.0
+    }
+}
+
+#[derive(Deserialize)]
+struct Revision {
+    revision: i64,
+}
+
+impl App {
+    pub fn new(state: State) -> Self {
+        Self(Arc::new(state))
+    }
+
+    /// For reads.
+    pub fn store(&self) -> Store {
+        Store::new(self.db.clone(), OWNER)
+    }
+
+    pub async fn revision(&self) -> Result<i64> {
+        let query = sql!("SELECT coalesce(max(revision), 0) AS revision FROM change");
+        Ok(self.db.one::<Revision>(query).await?.revision)
+    }
+
+    /// Changes the boards in one transaction. If another change comes between the reads and the writes of `change`,
+    /// nothing is stored, and `change` runs again.
+    pub async fn mutate<T, F>(&self, actor: &str, change: impl Fn(Store) -> F) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        let mut attempts = 0;
+        loop {
+            let revision = self.revision().await? + 1;
+            let store = Store::new(self.db.clone(), actor);
+            let value = change(store.clone()).await?;
+            let (writes, changed) = store.finish();
+            let mut statements =
+                vec![sql!("INSERT INTO change (revision, data) VALUES (?, ?)", revision, json!(changed).to_string())];
+            statements.extend(writes);
+            match self.db.batch(statements).await {
+                Err(Error::Conflict) if attempts < 5 => attempts += 1,
+                result => {
+                    result?;
+                    self.signal.notify(revision);
+                    return Ok(value);
+                }
+            }
+        }
+    }
+
+    /// Stores a file and adds it to a card.
+    pub async fn attach(
+        &self,
+        actor: &str,
+        card: i64,
+        name: &str,
+        mime: Option<&str>,
+        content: impl Stream<Item = Result<Bytes>> + Send,
+    ) -> Result<Attachment> {
+        self.store().located_card(card).await?;
+        let name = file_name(name);
+        let mime = file_type(&name, mime);
+        let blob = self.store_blob(mime, content).await?;
+        let id = self.mutate(actor, async |store| store.add_attachment(card, &name, &blob).await).await?;
+        self.store().attachment(id).await
+    }
+
+    /// Stores a picture for backgrounds.
+    pub async fn add_image(&self, name: &str, content: impl Stream<Item = Result<Bytes>> + Send) -> Result<Image> {
+        let name = file_name(name);
+        let mime = file_type(&name, None);
+        if !is_picture(&mime) {
+            return bad("The background must be a PNG, JPEG, GIF, WebP, or AVIF image");
+        }
+        let blob = self.store_blob(mime, content).await?;
+        let id = self.mutate(OWNER, async |store| store.add_image(&name, &blob).await).await?;
+        self.store().image(id).await
+    }
+
+    /// Until a row uses the blob, it is on the list of blobs to delete.
+    async fn store_blob(&self, mime: String, content: impl Stream<Item = Result<Bytes>> + Send) -> Result<NewBlob> {
+        let key = secret::random();
+        self.db.run(sql!("INSERT INTO dead_blob (key, delete_after) VALUES (?, unixepoch() + ?)", key, DAY)).await?;
+        let size = self.blobs.put(&key, content, self.config.max_upload()).await? as i64;
+        Ok(NewBlob { key, mime, size })
+    }
+
+    /// Deletes blobs that nothing uses, and rows that are too old.
+    pub async fn clean_up(&self) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Dead {
+            key: String,
+        }
+        let old = |table: &str| sql!(format!("DELETE FROM {table} WHERE expires_at < unixepoch()"));
+        let mut statements: Vec<_> =
+            ["session", "login_flow", "ticket", "oauth_request", "oauth_code", "oauth_token"].map(old).into();
+        statements.extend([
+            sql!(
+                "DELETE FROM oauth_grant WHERE NOT EXISTS (SELECT 1 FROM oauth_token WHERE grant_id = oauth_grant.id)
+                AND NOT EXISTS (SELECT 1 FROM oauth_code WHERE grant_id = oauth_grant.id)"
+            ),
+            sql!(
+                "DELETE FROM oauth_client WHERE created_at < unixepoch() - 86400
+                AND NOT EXISTS (SELECT 1 FROM oauth_grant WHERE client_id = oauth_client.id)"
+            ),
+            // The newest revision stays, because the next one follows it.
+            sql!(
+                "DELETE FROM change WHERE created_at < unixepoch() - 3600
+                AND revision < (SELECT max(revision) FROM change)"
+            ),
+        ]);
+        self.db.batch(statements).await?;
+        let dead: Vec<Dead> =
+            self.db.all(sql!("SELECT key FROM dead_blob WHERE delete_after <= unixepoch() LIMIT 400")).await?;
+        for Dead { key } in dead {
+            self.blobs.delete(&key).await?;
+            self.db.run(sql!("DELETE FROM dead_blob WHERE key = ?", key)).await?;
+        }
+        Ok(())
+    }
+
+    /// A stream of changes ends after this time on platforms where a long stream is expensive.
+    pub const STREAM: Duration = Duration::from_secs(55);
+}
+
+/// The type from the extension of the name, or the type that the client gave.
+fn file_type(name: &str, given: Option<&str>) -> String {
+    mime_guess::from_path(name)
+        .first_raw()
+        .or(given.map(|mime| mime.split(';').next().unwrap_or_default().trim()))
+        .filter(|mime| mime.contains('/'))
+        .unwrap_or("application/octet-stream")
+        .to_owned()
+}
+
+/// Picture types that cannot contain scripts.
+pub fn is_picture(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif")
+}
+
+/// The last part of a path, without control characters.
+fn file_name(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name: String = name.chars().filter(|c| !c.is_control()).take(200).collect();
+    if name.trim().is_empty() { "file".into() } else { name.trim().into() }
+}
