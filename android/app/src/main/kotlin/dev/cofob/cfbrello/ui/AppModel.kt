@@ -3,6 +3,7 @@ package dev.cofob.cfbrello.ui
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
@@ -26,9 +27,9 @@ import dev.cofob.cfbrello.data.Sort
 import dev.cofob.cfbrello.data.UpdateBoard
 import dev.cofob.cfbrello.data.UpdateCard
 import dev.cofob.design.CfConfirmState
-import dev.cofob.design.CfTone
 import dev.cofob.design.CfToastAction
 import dev.cofob.design.CfToastState
+import dev.cofob.design.CfTone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -51,10 +52,33 @@ const val NO_LABEL = 0L
 class Nav(page: Page = Page.Boards, board: Long? = null, card: Long? = null) {
     var page by mutableStateOf(page)
     var board by mutableStateOf(board)
-    var card by mutableStateOf(card)
+    private var openCard by mutableStateOf(card)
+
+    /** The cards that led to the open one with their links. */
+    private var trail by mutableStateOf(emptyList<Long>())
+    var card: Long?
+        get() = openCard
+        set(value) {
+            openCard = value
+            trail = emptyList()
+        }
     var search by mutableStateOf(false)
     var draft by mutableStateOf<Draft?>(null)
     var filter by mutableStateOf<LabelFilter?>(null)
+
+    /** Opens a card from a link in the open one. */
+    fun follow(card: Long) {
+        val from = openCard
+        if (card == from) return
+        openCard = card
+        if (from != null) trail = trail + from
+    }
+
+    /** Goes to the card with the link, or closes the card. */
+    fun back() {
+        openCard = trail.lastOrNull()
+        trail = trail.dropLast(1)
+    }
 
     /** The filter of a page. Deleted labels do not count, or they would hide all cards. */
     fun filterOf(board: Long?, state: AppState): LabelFilter {
@@ -90,6 +114,23 @@ class AppModel(val app: App, val nav: Nav, val toasts: CfToastState, val confirm
     }
 
     fun boundsOf(key: String): Rect? = places[key]?.takeIf { it.isAttached }?.boundsInWindow()?.takeIf { it.width > 0 && it.height > 0 }
+
+    /** Mentioned cards that are not on the device, because they are in the archive. */
+    val archived = mutableStateMapOf<Long, Card>()
+    private val asked = mutableSetOf<Long>()
+
+    /** Loads mentioned cards. Without a connection, their numbers stay text. */
+    suspend fun loadMentioned(ids: Collection<Long>) {
+        val wanted = ids.filter { it !in asked }.take(200)
+        if (wanted.isEmpty()) return
+        try {
+            val cards = (api ?: return).get<List<Card>>("/cards?ids=${wanted.joinToString(",")}")
+            asked += wanted
+            archived += cards.associateBy { it.id }
+        } catch (_: ApiException) {
+            // The next open card tries again.
+        }
+    }
 
     fun perform(op: Op) = repository.perform(op)
 

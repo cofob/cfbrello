@@ -55,6 +55,8 @@ private val WORD = Regex("[^\\p{L}\\p{N}]+")
 
 /** Like the search of the server: each word is the start of a word in the title, the description, or the comments. */
 fun search(state: AppState, query: String): List<Hit> {
+    // A number means the card first.
+    val number = query.trim().removePrefix("#").toLongOrNull()?.let(state.cards::get)
     val words = query.lowercase().split(WORD).filter { it.isNotEmpty() }
     if (words.isEmpty()) return emptyList()
     fun starts(text: String): Set<String> {
@@ -73,7 +75,8 @@ fun search(state: AppState, query: String): List<Hit> {
         }
         Triple(title.size, card, note)
     }.sortedWith(compareByDescending<Triple<Int, Card, String?>> { it.first }.thenByDescending { it.second.updatedAt })
-        .take(50).map { (_, card, note) -> Hit(card, note) }
+        .filter { it.second != number }.take(50).map { (_, card, note) -> Hit(card, note) }
+        .let { hits -> if (number == null) hits else listOf(Hit(number, null)) + hits }
 }
 
 @Composable

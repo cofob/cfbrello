@@ -3,10 +3,10 @@ package dev.cofob.cfbrello.data
 /** `#123` in a description or a comment is a link to card 123. The server and the web page have the same rule. */
 data class Mention(val range: IntRange, val id: Long)
 
-private val mention = Regex("""(?<![\p{L}\p{N}_#&/])#([0-9]{1,15})(?![\p{L}\p{N}_])""")
+val MENTION = Regex("""(?<![\p{L}\p{N}_#&/])#([0-9]{1,15})(?![\p{L}\p{N}_])""")
 
 fun mentions(text: String): List<Mention> =
-    mention.findAll(text).map { Mention(it.range, it.groupValues[1].toLong()) }.toList()
+    MENTION.findAll(text).map { Mention(it.range, it.groupValues[1].toLong()) }.toList()
 
 /** The cards on the device whose description or comments mention a card. The last changed ones come first. */
 fun AppState.mentionedIn(id: Long): List<Card> {

@@ -15,6 +15,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -43,6 +43,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -63,6 +65,7 @@ import dev.cofob.design.CfToastHost
 import dev.cofob.design.CfTypography
 import dev.cofob.design.CofobTheme
 import dev.cofob.design.rememberCfToastState
+import kotlin.math.roundToInt
 
 /** @param answer of the browser after a sign-in. */
 @Composable
@@ -144,7 +147,8 @@ internal fun Workspace(app: App) {
                 }
             }
             if (phone) {
-                Morph(nav.card, { model.boundsOf("card-$it") }, { nav.card = null }) { CardScreen(it, Modifier.statusBarsPadding().imePadding()) }
+                val swipe = rememberSwipeToClose(Orientation.Vertical) { nav.card = null }
+                Morph(nav.card, { model.boundsOf("card-$it") }, nav::back, swipe = swipe) { CardScreen(it, Modifier.statusBarsPadding().imePadding()) }
             }
             if (nav.search) Search()
             nav.draft?.let { QuickAdd(it) }
@@ -211,13 +215,25 @@ private fun CardPane(nav: Nav) {
     if (nav.card != null) last = nav.card
     val window = LocalConfiguration.current.screenWidthDp.dp
     val width = if (window < 1024.dp) window / 2 else (window * 0.36f).coerceIn(352.dp, 544.dp)
-    BackHandler(nav.card != null) { nav.card = null }
+    BackHandler(nav.card != null, nav::back)
+    val swipe = rememberSwipeToClose(Orientation.Horizontal) { nav.card = null }
+    LaunchedEffect(nav.card != null) { if (nav.card != null) swipe.offset = 0f }
     AnimatedVisibility(
         nav.card != null,
         enter = expandHorizontally(motion.spatialLarge(), Alignment.Start) + fadeIn(motion.effects()),
         exit = shrinkHorizontally(motion.spatialLarge(), Alignment.Start) + slideOutHorizontally(motion.spatialLarge()) { it / 8 } + fadeOut(motion.effects()),
     ) {
-        Row(Modifier.width(width)) {
+        // The board gets the space that the finger takes from the card.
+        Row(
+            Modifier
+                .clipToBounds()
+                .layout { measurable, constraints ->
+                    val full = width.roundToPx()
+                    val placeable = measurable.measure(constraints.copy(minWidth = full, maxWidth = full))
+                    layout((full - swipe.offset.roundToInt()).coerceAtLeast(0), placeable.height) { placeable.place(0, 0) }
+                }
+                .closesWith(swipe, Orientation.Horizontal),
+        ) {
             VerticalDivider(color = CofobTheme.colors.border)
             // Another card replaces the open one without a new pane.
             Crossfade(last, Modifier.requiredWidth(width - 1.dp), motion.effects(), "card") { card -> if (card != null) CardScreen(card, Modifier) }

@@ -69,11 +69,14 @@ import dev.cofob.cfbrello.data.DeleteChecklist
 import dev.cofob.cfbrello.data.DeleteComment
 import dev.cofob.cfbrello.data.DeleteFile
 import dev.cofob.cfbrello.data.EditChecklist
+import dev.cofob.cfbrello.data.MENTION
 import dev.cofob.cfbrello.data.MoveCard
 import dev.cofob.cfbrello.data.Tone
 import dev.cofob.cfbrello.data.UpdateCard
 import dev.cofob.cfbrello.data.UpdateComment
 import dev.cofob.cfbrello.data.UploadFile
+import dev.cofob.cfbrello.data.mentionedIn
+import dev.cofob.cfbrello.data.mentions
 import dev.cofob.cfbrello.data.temporaryId
 import dev.cofob.design.CfAlert
 import dev.cofob.design.CfAttachment
@@ -94,12 +97,14 @@ import dev.cofob.design.CfLightbox
 import dev.cofob.design.CfLightboxImage
 import dev.cofob.design.CfMenuItem
 import dev.cofob.design.CfMessageComposer
+import dev.cofob.design.CfMessageSuggestion
+import dev.cofob.design.CfMessageSuggestions
 import dev.cofob.design.CfProgress
 import dev.cofob.design.CfRelativeTime
 import dev.cofob.design.CfSize
 import dev.cofob.design.CfSpinner
-import dev.cofob.design.CfTextarea
 import dev.cofob.design.CfTextField
+import dev.cofob.design.CfTextarea
 import dev.cofob.design.CfTimeField
 import dev.cofob.design.CfTimeline
 import dev.cofob.design.CfTimelineItem
@@ -109,6 +114,8 @@ import dev.cofob.design.CofobTheme
 import dev.cofob.design.cfHueColors
 import dev.cofob.design.markdown.CfMarkdown
 import dev.cofob.design.markdown.CfMarkdownComponents
+import dev.cofob.design.markdown.CfMarkdownMention
+import dev.cofob.design.markdown.CfMarkdownMentions
 import dev.cofob.design.toggleTextMark
 import java.io.IOException
 import java.time.Instant
@@ -143,7 +150,7 @@ fun CardScreen(id: Long, modifier: Modifier) {
     val card = saved ?: remote
     Box(modifier.fillMaxSize().background(CofobTheme.colors.surfaceRaised)) {
         when {
-            card != null -> CardContent(card, remote?.history.orEmpty())
+            card != null -> CardContent(card, remote?.history.orEmpty(), remote?.mentionedIn.orEmpty())
             missing -> CfEmptyState(
                 "The card is not here",
                 Modifier.align(Alignment.Center),
@@ -156,7 +163,7 @@ fun CardScreen(id: Long, modifier: Modifier) {
 }
 
 @Composable
-private fun CardContent(card: Card, history: List<Activity>) {
+private fun CardContent(card: Card, history: List<Activity>, mentionedIn: List<Card>) {
     val metrics = CofobTheme.metrics
     val model = LocalModel.current
     Column(Modifier.fillMaxSize()) {
@@ -182,6 +189,7 @@ private fun CardContent(card: Card, history: List<Activity>) {
             Description(card)
             card.checklists.forEach { key(it.id) { ChecklistSection(card, it) } }
             Attachments(card)
+            MentionedIn(card, mentionedIn)
             Comments(card)
             if (history.isNotEmpty()) History(history)
             Box(Modifier.height(metrics.space8))
@@ -359,7 +367,7 @@ private fun Description(card: Card) {
         }
         when {
             conflict != null || !editing && card.description.isNotEmpty() -> {
-                MarkdownText(card.description, Modifier.fillMaxWidth().clickable(null, null, enabled = conflict == null) { editing = true })
+                MarkdownText(card, card.description, Modifier.fillMaxWidth().clickable(null, null, enabled = conflict == null) { editing = true })
             }
             !editing -> Box(
                 Modifier
@@ -400,9 +408,22 @@ private fun Description(card: Card) {
 
 /** Pictures come only from the own server: a text that a model wrote cannot send data to another one. */
 @Composable
-private fun MarkdownText(source: String, modifier: Modifier = Modifier) {
-    val server = LocalModel.current.app.session.account.collectAsState().value?.server
+private fun MarkdownText(card: Card, source: String, modifier: Modifier = Modifier) {
+    val model = LocalModel.current
+    val state = LocalState.current
+    val server = model.app.session.account.collectAsState().value?.server
     val uris = LocalUriHandler.current
+    val ids = remember(source) { mentions(source).mapTo(LinkedHashSet()) { it.id } }
+    val missing = ids.filter { it !in state.cards }
+    LaunchedEffect(missing) { model.loadMentioned(missing) }
+    // Only the titles of the mentioned cards change the text.
+    val known = ids.mapNotNull { id -> (state.cards[id] ?: model.archived[id])?.let { id to (it.title to it.done) } }.toMap()
+    val links = remember(known) {
+        if (known.isEmpty()) null else CfMarkdownMentions(MENTION) { match ->
+            val id = match.groupValues[1].toLong()
+            known[id]?.let { (title, done) -> CfMarkdownMention("/?card=$id", match.value, title, done) }
+        }
+    }
     CfMarkdown(
         source,
         modifier,
@@ -415,7 +436,12 @@ private fun MarkdownText(source: String, modifier: Modifier = Modifier) {
                 Text(image.alt.ifEmpty { "Image" }, Modifier.clickable { uris.openUri(image.url) }, CofobTheme.colors.accent)
             }
         }),
-        transformLinkUrl = { if (it.startsWith("/")) server?.resolve(it)?.toString() else it },
+        mentions = links,
+        onLinkClick = { url ->
+            val other = CARD_LINK.find(url.removePrefix(server?.toString()?.removeSuffix("/").orEmpty()))?.groupValues?.get(1)?.toLongOrNull()
+            if (other != null) model.nav.follow(other) else if ("://" in url || url.startsWith("mailto:")) uris.openUri(url)
+        },
+        transformLinkUrl = { if (it.startsWith("/")) server?.resolve(it)?.toString() ?: it else it },
         transformImageUrl = { if (it.startsWith("/")) server?.resolve(it)?.toString() else it },
     )
 }
@@ -525,6 +551,51 @@ private fun Attachments(card: Card) {
     }
 }
 
+/** The address of a card on this server, as in the browser. */
+private val CARD_LINK = Regex("""^/[^?#]*\?(?:.*&)?card=(\d+)""")
+
+/** Cards with a link to this one. The device has the newest state, and only the server has the cards of the archive. */
+@Composable
+private fun MentionedIn(card: Card, remote: List<Card>) {
+    val model = LocalModel.current
+    val state = LocalState.current
+    val metrics = CofobTheme.metrics
+    val own = remember(state.cards, card.id) { state.mentionedIn(card.id) }
+    val cards = own + remote.filter { it.archived && it.id !in state.cards }
+    if (cards.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(metrics.space1)) {
+        CfHeading("Mentioned in", level = 2, size = CfHeadingSize.Sm)
+        cards.forEach { other ->
+            key(other.id) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(metrics.radiusMd)).clickable { model.nav.follow(other.id) }.padding(vertical = metrics.space2)) {
+                    DoneText(other.title, other.done)
+                    Text(
+                        "#${other.id}, ${state.placeOf(other)}${if (other.archived) ", archived" else ""}",
+                        color = CofobTheme.colors.textMuted,
+                        style = CfTypography.textSm,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Cards for the text after a `#` in a comment. */
+@Composable
+private fun rememberCardSuggestions(card: Card): List<CfMessageSuggestions> {
+    val state by rememberUpdatedState(LocalState.current)
+    return remember(card.id) {
+        listOf(
+            CfMessageSuggestions("#", "Cards") { query ->
+                val found = if (query.isBlank()) state.cards.values.sortedByDescending { it.updatedAt } else search(state, query).map { it.card }
+                found.filter { it.id != card.id && it.id > 0 }.take(8).map {
+                    CfMessageSuggestion("${it.id}", it.title, "#${it.id}, ${state.placeOf(it)}", "#${it.id}")
+                }
+            },
+        )
+    }
+}
+
 private fun actor(name: String) = when (name) {
     "ui" -> "You"
     "google" -> "Google"
@@ -548,6 +619,7 @@ private fun Comments(card: Card) {
             label = "New comment",
             placeholder = "Write a comment",
             sendLabel = "Add comment",
+            suggestions = rememberCardSuggestions(card),
         )
     }
 }
@@ -577,12 +649,13 @@ private fun CommentRow(card: Card, comment: Comment) {
                         rememberTextFieldState(comment.body),
                         "Comment",
                         sendLabel = "Save",
+                        suggestions = rememberCardSuggestions(card),
                     )
                     CfButton({ editing = false }, variant = CfButtonVariant.Ghost, size = CfSize.Sm) { Text("Cancel") }
                 }
             } else {
                 Column {
-                    MarkdownText(comment.body)
+                    MarkdownText(card, comment.body)
                     Row {
                         CfButton({ editing = true }, variant = CfButtonVariant.Ghost, size = CfSize.Sm) { Text("Edit") }
                         CfButton({

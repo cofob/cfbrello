@@ -113,6 +113,8 @@ data class Card(
     val discussion: List<Comment> = emptyList(),
     /** Only the answer for one card has it. */
     val history: List<Activity> = emptyList(),
+    /** Only the answer for one card has it. It also has cards of the archive. */
+    val mentionedIn: List<Card> = emptyList(),
     /** Only cards of the archive have the names of their places. */
     val list: String = "",
     val boardId: Long? = null,

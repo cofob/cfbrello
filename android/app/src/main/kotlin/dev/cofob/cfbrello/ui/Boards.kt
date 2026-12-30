@@ -133,7 +133,7 @@ fun BoardsPage() {
     val nav = model.nav
     Box(Modifier.fillMaxSize()) {
         AllBoards()
-        Morph(nav.board, { model.boundsOf("board-$it") }, { nav.board = null }) { BoardPage(it) }
+        Morph(nav.board, { model.boundsOf("board-$it") }, { nav.board = null }, canGoBack = nav.card == null && !nav.search) { BoardPage(it) }
     }
 }
 

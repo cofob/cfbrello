@@ -1,5 +1,6 @@
 package dev.cofob.cfbrello.ui
 
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -8,7 +9,7 @@ import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -24,6 +26,8 @@ import dev.cofob.cfbrello.App
 import dev.cofob.cfbrello.Dates
 import dev.cofob.cfbrello.Due
 import dev.cofob.cfbrello.Settings
+import dev.cofob.cfbrello.data.AppState
+import dev.cofob.cfbrello.data.Board
 import dev.cofob.cfbrello.data.BoardPatch
 import dev.cofob.cfbrello.data.Card
 import dev.cofob.cfbrello.data.CardList
@@ -37,6 +41,7 @@ import dev.cofob.cfbrello.data.CreateChecklist
 import dev.cofob.cfbrello.data.CreateComment
 import dev.cofob.cfbrello.data.CreateLabel
 import dev.cofob.cfbrello.data.CreateList
+import dev.cofob.cfbrello.data.Data
 import dev.cofob.cfbrello.data.Density
 import dev.cofob.cfbrello.data.EditChecklist
 import dev.cofob.cfbrello.data.INBOX
@@ -54,6 +59,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -66,7 +72,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 class ScreensTest {
     @get:Rule
-    val rule = createComposeRule()
+    val rule = createAndroidComposeRule<ComponentActivity>()
 
     private val app = ApplicationProvider.getApplicationContext<App>()
     private val today = LocalDate.now()
@@ -253,6 +259,96 @@ class ScreensTest {
         root.performTouchInput { cancel() }
         rule.waitForIdle()
         assertEquals(before, edge(), 1f)
+    }
+
+    private fun isOpen() = rule.onAllNodes(hasContentDescription("Close")).fetchSemanticsNodes().isNotEmpty()
+
+    /** Moves a finger over the open card, from the place of a text. */
+    private fun swipe(text: String, x: Float, y: Float, steps: Int = 12) {
+        val start = rule.onNodeWithText(text).getUnclippedBoundsInRoot()
+        rule.onRoot().performTouchInput {
+            val from = Offset(start.left.toPx() + 30, start.top.toPx() + 10)
+            down(from)
+            repeat(steps) { step -> moveTo(from + Offset(x.dp.toPx(), y.dp.toPx()) * ((step + 1f) / steps), 16) }
+            // The finger rests, so that only the distance counts.
+            advanceEventTime(300)
+            moveBy(Offset.Zero)
+            up()
+        }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun aSwipeDownClosesTheCardOnTheOuterScreen() {
+        show()
+        rule.onNodeWithText("Summer trip").performClick()
+        rule.onNodeWithText("Buy a tent for two people").performClick()
+        rule.waitForIdle()
+        swipe("Description", 0f, 60f)
+        assertTrue(isOpen())
+        // A text that is not at its start only scrolls.
+        swipe("Comments", 0f, -400f)
+        swipe("Comments", 0f, 200f)
+        assertTrue(isOpen())
+        repeat(3) { if (isOpen()) swipe("Compare", 0f, 300f) }
+        assertFalse(isOpen())
+        rule.onNodeWithText("Print the map").assertExists()
+        // The bar does not scroll, and it also closes the card.
+        rule.onNodeWithText("Print the map").performClick()
+        rule.waitForIdle()
+        swipe("Summer trip / To do", 0f, 300f)
+        assertFalse(isOpen())
+    }
+
+    @Test
+    @Config(qualifiers = "w932dp-h704dp-420dpi")
+    fun aSwipeToTheRightClosesTheCardOnTheInnerScreen() {
+        show()
+        rule.onNodeWithText("Summer trip").performClick()
+        rule.onNodeWithText("Ask Mira about the train").performClick()
+        rule.waitForIdle()
+        swipe("Comments", 60f, 0f)
+        swipe("Comments", -200f, 0f)
+        swipe("Comments", 0f, 300f)
+        assertTrue(isOpen())
+        swipe("Comments", 260f, 0f)
+        assertFalse(isOpen())
+        rule.onNodeWithText("Print the map").performClick()
+        rule.waitForIdle()
+        assertTrue(isOpen())
+    }
+
+    @Test
+    fun numbersOpenOtherCards() {
+        val (map, tent) = 32L to 31L
+        val state = AppState(
+            revision = 1,
+            boards = listOf(Board(1, "Trip", Tone.Teal)),
+            lists = listOf(CardList(INBOX, name = "Inbox"), CardList(2, 1, "To do", cardIds = listOf(tent, map))),
+            cards = listOf(Card(tent, 2, "Tent", description = "See #$map and #99, not `#$map`"), Card(map, 2, "Map", done = true)).associateBy { it.id },
+        )
+        assertEquals(listOf(map, tent), search(state, "#$map").map { it.card.id })
+        rule.setContent {
+            AppTheme(state.preferences, CfColorMode.Light) {
+                CompositionLocalProvider(LocalData provides Data(true, state, shown = state), LocalState provides state, LocalDates provides Dates(state.preferences, true)) {
+                    Workspace(app)
+                }
+            }
+        }
+        rule.onNodeWithText("Trip").performClick()
+        rule.onNodeWithText("Tent").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("See #32 Map and #99, not #32").performFirstLinkClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Mentioned in").assertExists()
+        picture("outer-mentioned-in")
+        // Back goes to the card with the link, and then to the board.
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithText("See #32 Map and #99, not #32").assertExists()
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        assertFalse(isOpen())
     }
 
     @Test
