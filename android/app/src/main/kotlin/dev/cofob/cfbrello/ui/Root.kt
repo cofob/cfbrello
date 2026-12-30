@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -213,7 +214,7 @@ private fun CardPane(nav: Nav) {
     val motion = CofobTheme.motion
     var last by remember { mutableStateOf(nav.card) }
     if (nav.card != null) last = nav.card
-    val window = LocalConfiguration.current.screenWidthDp.dp
+    val window = LocalWindowInfo.current.containerDpSize.width
     val width = if (window < 1024.dp) window / 2 else (window * 0.36f).coerceIn(352.dp, 544.dp)
     BackHandler(nav.card != null, nav::back)
     val swipe = rememberSwipeToClose(Orientation.Horizontal) { nav.card = null }

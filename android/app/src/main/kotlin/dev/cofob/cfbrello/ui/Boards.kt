@@ -51,8 +51,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -374,7 +374,7 @@ private fun BoardPage(id: Long) {
     val motion = CofobTheme.motion
     // The Inbox is next to the board if there is space for both. An open card needs its place. This does not use the width
     // of the board, which changes during the animation of the card.
-    val inbox = state.inbox.takeIf { LocalConfiguration.current.screenWidthDp >= if (model.nav.card == null) 880 else 1200 }
+    val inbox = state.inbox.takeIf { LocalWindowInfo.current.containerDpSize.width >= if (model.nav.card == null) 880.dp else 1200.dp }
     val alpha = if (state.preferences.listSurface == ListSurface.Glass) 0.62f else 1f
     Box(Modifier.fillMaxSize()) {
         Backdrop(board, Modifier.fillMaxSize())

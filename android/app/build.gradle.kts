@@ -46,6 +46,8 @@ android {
         warningsAsErrors = true
         // New versions come with updates of the design system.
         disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion")
+        // Icons nearly always need a size, and only sometimes a modifier.
+        disable += "ModifierParameter"
     }
     testOptions.unitTests {
         isIncludeAndroidResources = true

@@ -425,7 +425,8 @@ class ScreensTest {
 
     @Test
     fun signIn() {
-        rule.setContent { AppTheme(app.repository.data.value.shown.preferences, CfColorMode.Light) { SignIn(app.session, null) } }
+        val preferences = app.repository.data.value.shown.preferences
+        rule.setContent { AppTheme(preferences, CfColorMode.Light) { SignIn(app.session, null) } }
         picture("sign-in")
     }
 }
