@@ -1,4 +1,4 @@
-//! The authorization endpoint, and the approval by the owner.
+//! The authorization endpoint, and the approval by a person.
 
 use axum::{
     Json,
@@ -18,6 +18,7 @@ use crate::{
     db::{flag, sql},
     error::{Result, bad},
     secret,
+    store::Actor,
 };
 
 const REQUEST_SECONDS: i64 = 10 * 60;
@@ -35,14 +36,14 @@ pub struct AuthorizeQuery {
     resource: Option<String>,
 }
 
-/// Only the owner gets past the first lines, so nobody else can start requests to other servers.
+/// Only people who are signed in get past the first lines, so nobody else can start requests to other servers.
 pub async fn authorize(
     State(app): State<App>,
     headers: HeaderMap,
     uri: Uri,
     Query(query): Query<AuthorizeQuery>,
 ) -> Result<Response> {
-    if !auth::is_owner(&app, &headers).await? {
+    if auth::user(&app, &headers).await?.is_none() {
         let here = uri.path_and_query().map(|path| path.as_str()).unwrap_or("/");
         let here = utf8_percent_encode(here, NON_ALPHANUMERIC);
         return Ok(Redirect::to(&format!("/auth/login?return_to={here}")).into_response());
@@ -116,7 +117,7 @@ pub struct Consent {
     /// The answer goes to a program on the computer of the browser.
     loopback: bool,
     write: bool,
-    /// The client is an app for the owner, with all rights.
+    /// The client is an app with all rights of the person.
     app: bool,
 }
 
@@ -148,7 +149,7 @@ pub async fn consent(State(app): State<App>, Path(id): Path<String>) -> Result<J
 #[derive(Deserialize)]
 pub struct Decision {
     allow: bool,
-    /// The owner can give less than the client asks for.
+    /// The person can give less than the client asks for.
     write: bool,
 }
 
@@ -159,6 +160,7 @@ pub struct Decided {
 
 pub async fn decide(
     State(app): State<App>,
+    actor: Actor,
     Path(id): Path<String>,
     Json(decision): Json<Decision>,
 ) -> Result<Json<Decided>> {
@@ -182,7 +184,12 @@ pub async fn decide(
             VALUES (?, last_insert_rowid(), ?, ?, unixepoch() + ?)";
         app.db
             .batch(vec![
-                sql!("INSERT INTO oauth_grant (client_id, scope) VALUES (?, ?)", request.client_id, scope),
+                sql!(
+                    "INSERT INTO oauth_grant (client_id, user_id, scope) VALUES (?, ?, ?)",
+                    request.client_id,
+                    actor.id(),
+                    scope
+                ),
                 sql!(code, hash, request.redirect_uri, request.challenge, CODE_SECONDS),
             ])
             .await?;
@@ -204,13 +211,14 @@ pub struct Connection {
     last_used_at: Option<i64>,
 }
 
-pub async fn connections(State(app): State<App>) -> Result<Json<Vec<Connection>>> {
+pub async fn connections(State(app): State<App>, actor: Actor) -> Result<Json<Vec<Connection>>> {
     let query = "SELECT g.id, c.name AS client, g.scope = ? AS write, g.scope = ? AS app, g.created_at, g.last_used_at
-        FROM oauth_grant g JOIN oauth_client c ON c.id = g.client_id ORDER BY g.id DESC";
-    Ok(Json(app.db.all(sql!(query, READ_WRITE, APP)).await?))
+        FROM oauth_grant g JOIN oauth_client c ON c.id = g.client_id
+        WHERE g.user_id = ? ORDER BY g.id DESC";
+    Ok(Json(app.db.all(sql!(query, READ_WRITE, APP, actor.id())).await?))
 }
 
-pub async fn disconnect(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    app.db.run(sql!("DELETE FROM oauth_grant WHERE id = ?", id)).await?;
+pub async fn disconnect(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.db.run(sql!("DELETE FROM oauth_grant WHERE id = ? AND user_id = ?", id, actor.id())).await?;
     Ok(StatusCode::NO_CONTENT)
 }

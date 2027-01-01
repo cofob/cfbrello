@@ -1,5 +1,5 @@
 {
-  description = "cfbrello: single-user kanban board";
+  description = "cfbrello: kanban board for you and your teams";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";

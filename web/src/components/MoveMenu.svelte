@@ -2,6 +2,7 @@
 <script lang="ts">
   import { boardLabels, createBoardMemory, destroyBoard, handleBoardEvent, updateBoard } from "@cofob2/design-system-css";
   import { onMount } from "svelte";
+  import { can } from "../lib/access.svelte";
   import { store } from "../lib/store.svelte";
 
   const memory = createBoardMemory();
@@ -10,7 +11,7 @@
 
   const context = () => ({
     root: menu.parentElement!,
-    columns: store.lists.map((list) => ({
+    columns: store.lists.filter((list) => can(list.board_id, "editor")).map((list) => ({
       id: String(list.id),
       label: list.name,
       items: list.cards.map((card) => ({ id: String(card.id), label: card.title })),

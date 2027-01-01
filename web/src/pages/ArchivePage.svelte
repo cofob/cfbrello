@@ -3,12 +3,13 @@
   import { Trash2 } from "@lucide/svelte";
   import { untrack } from "svelte";
   import ArchivedCards from "../components/ArchivedCards.svelte";
+  import { atLeast } from "../lib/access.svelte";
   import { api, ApiError } from "../lib/api";
   import { removeForever, restore } from "../lib/archive";
   import { isoDate, pastDay } from "../lib/dates";
   import { query, setQuery } from "../lib/router.svelte";
   import { INBOX, store } from "../lib/store.svelte";
-  import type { Archive, BoardWithLists, List } from "../lib/types";
+  import type { Archive, BoardWithLists, List, Role } from "../lib/types";
 
   const confirm = useConfirm();
   let archive = $state.raw<Archive>({ boards: [], lists: [], cards: [] });
@@ -61,18 +62,19 @@
   ]);
   const choosePlace = (value: string) => setQuery(value === inbox ? { board: "", list: String(INBOX) } : { board: value, list: "" });
 
+  const roleOf = (id: number | null): Role => [...store.boards, ...archive.boards].find((board) => board.id === id)?.role ?? "viewer";
   const boardName = (id: number | null) => [...store.boards, ...archive.boards].find((board) => board.id === id)?.name ?? "";
   const matches = (name: string) => name.toLowerCase().includes(text.toLowerCase());
   const day = (time?: string) => (time ? pastDay(isoDate(new Date(time))) : "");
   const oldLists = $derived(
     archive.lists
       .filter((list) => matches(list.name) && (!place || String(list.board_id) === place))
-      .map((list) => ({ path: `/lists/${list.id}`, filter: `list=${list.id}`, name: list.name, facts: `${boardName(list.board_id)}, ${day(list.archived_at)}` })),
+      .map((list) => ({ path: `/lists/${list.id}`, filter: `list=${list.id}`, name: list.name, facts: `${boardName(list.board_id)}, ${day(list.archived_at)}`, role: roleOf(list.board_id), restorer: "editor" as Role })),
   );
   const oldBoards = $derived(
     archive.boards
       .filter((board) => matches(board.name))
-      .map((board) => ({ path: `/boards/${board.id}`, filter: `board=${board.id}`, name: board.name, facts: day(board.archived_at) })),
+      .map((board) => ({ path: `/boards/${board.id}`, filter: `board=${board.id}`, name: board.name, facts: day(board.archived_at), role: board.role, restorer: "admin" as Role })),
   );
 </script>
 
@@ -115,8 +117,8 @@
             {#snippet heading()}<span>{item.name} <span class="archive__facts">{item.facts}</span></span>{/snippet}
             {#if open[item.path]}<ArchivedCards filter={item.filter} plain />{/if}
           </Disclosure>
-          <Button variant="secondary" size="sm" aria-label={`Restore ${item.name}`} onclick={() => restore(item.path)}>Restore</Button>
-          <IconButton label={`Delete ${item.name}`} variant="ghost" size="sm" onclick={() => removeForever(confirm, item.path, item.name)}><Trash2 /></IconButton>
+          {#if atLeast(item.role, item.restorer)}<Button variant="secondary" size="sm" aria-label={`Restore ${item.name}`} onclick={() => restore(item.path)}>Restore</Button>{/if}
+          {#if atLeast(item.role, "admin")}<IconButton label={`Delete ${item.name}`} variant="ghost" size="sm" onclick={() => removeForever(confirm, item.path, item.name)}><Trash2 /></IconButton>{/if}
         </li>
       {/each}
     </ul>

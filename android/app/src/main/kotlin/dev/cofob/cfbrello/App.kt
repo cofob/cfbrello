@@ -13,6 +13,7 @@ import coil3.request.crossfade
 import dev.cofob.cfbrello.data.AppDatabase
 import dev.cofob.cfbrello.data.Repository
 import dev.cofob.cfbrello.data.SyncResult
+import dev.cofob.cfbrello.system.Push
 import dev.cofob.cfbrello.system.SyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -44,6 +46,8 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
         private set
     lateinit var settings: Settings
         private set
+    lateinit var push: Push
+        private set
 
     private val mutableOnline = MutableStateFlow(true)
 
@@ -51,10 +55,14 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
     val online: StateFlow<Boolean> = mutableOnline.asStateFlow()
     private var listening: Job? = null
 
+    /** The app is on the screen. */
+    val isVisible get() = listening?.isActive == true
+
     override fun onCreate() {
         super.onCreate()
         session = Session(this)
         settings = Settings(this)
+        push = Push(this).apply { start() }
         repository = Repository(AppDatabase.open(this).dao(), scope) { session.api() }
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
@@ -78,8 +86,8 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
 
     /** Gets and sends all changes. */
     suspend fun synchronize(): SyncResult {
-        val results = listOf(repository.sync(), repository.upload())
-        val result = results.maxBy { it.ordinal }
+        // The first step also finds out whether another person is signed in now.
+        val result = repository.sync().let { if (it == SyncResult.Done) repository.upload() else it }
         if (result == SyncResult.SignedOut && session.account.value != null) session.forget()
         mutableOnline.value = result != SyncResult.Offline
         return result
@@ -89,6 +97,10 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
     fun listen() {
         listening?.cancel()
         listening = scope.launch {
+            launch {
+                // Also after each return to the app, because the permission can change in the settings of Android.
+                combine(session.account, settings.values.map { it.notify }.distinctUntilChanged()) { _, _ -> }.collect { push.update() }
+            }
             session.account.collect { account ->
                 if (account == null) return@collect
                 var pause = FIRST_PAUSE
@@ -136,6 +148,8 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
     suspend fun signOut() {
         session.signOut()
         repository.clear()
+        // The next person has other boards and other notifications.
+        settings.change { it.copy(lastBoard = null, lastNotice = 0) }
     }
 
     /** Pictures of the server need the token. */

@@ -1,5 +1,18 @@
 package dev.cofob.cfbrello.ui
 
+import androidx.compose.ui.test.assertCountEquals
+import dev.cofob.cfbrello.Account
+import dev.cofob.cfbrello.data.BoardPeople
+import dev.cofob.cfbrello.data.Comment
+import dev.cofob.cfbrello.data.Member
+import dev.cofob.cfbrello.data.Person
+import dev.cofob.cfbrello.data.Role
+import dev.cofob.cfbrello.data.Team
+import dev.cofob.cfbrello.data.User
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -394,7 +407,7 @@ class ScreensTest {
     fun boardsCanShowOnlySomeLabels() {
         show()
         rule.onNodeWithText("Summer trip").performClick()
-        rule.onNodeWithContentDescription("Filter by labels").performClick()
+        rule.onNodeWithContentDescription("Filter cards").performClick()
         // The first one is on the card of the board.
         rule.onAllNodesWithText("Shopping").onLast().performClick()
         picture("label-filter")
@@ -404,7 +417,7 @@ class ScreensTest {
         rule.onNodeWithText("Print the map").assertDoesNotExist()
         rule.onNodeWithText("1/3").assertExists()
         picture("board-filtered")
-        rule.onNodeWithContentDescription("Filter by labels (1)").performClick()
+        rule.onNodeWithContentDescription("Filter cards (1)").performClick()
         rule.onNodeWithText("Show all cards").performClick()
         rule.onNodeWithText("Done").performClick()
         rule.waitForIdle()
@@ -422,6 +435,125 @@ class ScreensTest {
         rule.waitForIdle()
         assertEquals(Sort.Oldest, app.repository.data.value.shown.lists.first { it.name == "To do" }.sortCards)
         rule.onNodeWithContentDescription("Sorted: Oldest first").assertExists()
+    }
+
+    /** A team with three people, of whom the first one looks at the screen. */
+    private fun team(role: Role): AppState {
+        val people = listOf(Person(1, "Mira Stone", "mira"), Person(2, "Anna Lind", "anna"), Person(3, "Boris K", "boris"))
+        val comments = listOf(
+            Comment(1, "Can you do it on Monday, @mira?", "@Anna Lind", "2026-12-01T10:00:00Z", author = people[1]),
+            Comment(2, "Yes", "ui", "2026-12-01T11:00:00Z", author = people[0]),
+        )
+        return AppState(
+            revision = 1,
+            user = User(1, "Mira Stone", "mira", "mira@example.com", admin = true),
+            people = people,
+            teams = listOf(Team(5, "The Band", admin = true, members = people.map { Member(it.id, it.name, it.handle, it.id == 1L) })),
+            members = listOf(BoardPeople(1, listOf(1, 2, 3))),
+            unread = 2,
+            boards = listOf(
+                Board(1, "Album", Tone.Purple, teamId = 5, team = "The Band", role = role, public = true, cards = 2),
+                Board(2, "Home", Tone.Orange),
+                Board(3, "Film", Tone.Teal, teamId = 6, team = "Others", role = Role.Viewer),
+            ),
+            lists = listOf(CardList(INBOX, name = "Inbox"), CardList(2, 1, "To do", cardIds = listOf(31, 32))),
+            cards = listOf(
+                Card(31, 2, "Record the vocals", description = "With @anna", assignees = people.take(2), discussion = comments, watching = true),
+                Card(32, 2, "Mix the drums", assignees = people.drop(2)),
+            ).associateBy { it.id },
+        )
+    }
+
+    private fun show(state: AppState) = rule.setContent {
+        AppTheme(state.preferences, CfColorMode.Light) {
+            CompositionLocalProvider(LocalData provides Data(true, state, shown = state), LocalState provides state, LocalDates provides Dates(state.preferences, true)) {
+                Workspace(app)
+            }
+        }
+    }
+
+    @Test
+    fun teamsHaveTheirBoardsAndPeople() {
+        show(team(Role.Editor))
+        rule.onNodeWithText("The Band").assertExists()
+        rule.onNodeWithText("Shared with you").assertExists()
+        picture("team-boards")
+        rule.onNodeWithText("Album").performClick()
+        rule.onNodeWithText("Add a card").assertExists()
+        rule.onNodeWithContentDescription("Filter cards").performClick()
+        rule.onNodeWithText("Boris K").performClick()
+        rule.onNodeWithText("Done").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Record the vocals").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Filter cards (1)").performClick()
+        rule.onNodeWithText("Show all cards").performClick()
+        rule.onNodeWithText("Done").performClick()
+        picture("team-board")
+        rule.onNodeWithText("Record the vocals").performClick()
+        rule.waitForIdle()
+        picture("team-card")
+        // Only the own comment can change.
+        rule.onAllNodesWithText("Edit").assertCountEquals(1)
+        rule.onAllNodesWithText("Delete").assertCountEquals(1)
+        rule.onNodeWithText("People").performClick()
+        rule.onNodeWithText("Mira Stone (you)").assertExists()
+        picture("team-assignees")
+    }
+
+    @Test
+    fun viewersOnlyRead() {
+        show(team(Role.Viewer))
+        rule.onNodeWithText("Album").performClick()
+        rule.waitForIdle()
+        for (text in listOf("Add a card", "Add a list")) rule.onNodeWithText(text).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Actions for To do").assertDoesNotExist()
+        rule.onNodeWithText("Record the vocals").performClick()
+        rule.waitForIdle()
+        picture("team-viewer")
+        for (text in listOf("Labels", "Due date", "Attach", "Edit", "Delete")) rule.onNodeWithText(text).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Archive").assertDoesNotExist()
+        rule.onNodeWithContentDescription("New comment").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Stop the notifications about this card").assertExists()
+    }
+
+    @Test
+    fun boardsCanBeShared() {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (val path = request.url.encodedPath) {
+                "/api/boards/1/access" -> MockResponse(
+                    body = """{"team_role":"editor","public":{"key":"secret","files":true,"comments":false,"people":false,"history":false},"members":[
+                        {"id":1,"name":"Mira Stone","handle":"mira","role":"admin","from_team":true,"guest":false},
+                        {"id":2,"name":"Anna Lind","handle":"anna","role":"editor","from_team":true,"guest":false},
+                        {"id":4,"name":"Zoe","handle":"zoe","role":"viewer","from_team":false,"guest":true}]}""",
+                )
+                "/api/notifications" -> MockResponse(
+                    body = """{"unread":1,"more":false,"notifications":[{"id":1,"kind":"mentioned","actor":"@Anna Lind","card_id":31,"card":"Record the vocals",
+                        "board_id":1,"board":"Album","text":"Can you do it on Monday, @mira?","created_at":"2026-12-01T10:00:00Z","read":false}]}""",
+                )
+                "/api/invitations" -> MockResponse(body = "[]")
+                else -> MockResponse(404, body = """{"error":"$path"}""")
+            }
+        }
+        server.start()
+        app.session.use(Account(server.url("/"), "token"))
+        fun wait(text: String) = rule.waitUntil(5000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        show(team(Role.Admin))
+        rule.onNodeWithContentDescription("Notifications (2)").performClick()
+        wait("Anna Lind mentioned you in \"Record the vocals\"")
+        picture("team-notifications")
+        rule.onNodeWithText("Anna Lind mentioned you in \"Record the vocals\"").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("New comment").assertExists()
+        rule.onNodeWithContentDescription("Close").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Share (public)").performClick()
+        wait("Zoe")
+        picture("team-share")
+        rule.onNodeWithText("Everybody with the link can read").assertExists()
+        rule.onNodeWithText(server.url("/p/secret").toString()).assertExists()
+        app.session.forget()
+        server.close()
     }
 
     @Test

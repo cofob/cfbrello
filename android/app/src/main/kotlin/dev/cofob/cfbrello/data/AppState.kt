@@ -14,7 +14,45 @@ data class AppState(
     val lists: List<CardList> = emptyList(),
     val labels: List<Label> = emptyList(),
     val cards: Map<Long, Card> = emptyMap(),
+    /** Null before the first synchronization with a server for several people. */
+    val user: User? = null,
+    val teams: List<Team> = emptyList(),
+    /** Everybody whom this person meets in teams and on boards. */
+    val people: List<Person> = emptyList(),
+    val members: List<BoardPeople> = emptyList(),
+    val unread: Long = 0,
+    val mail: Boolean = false,
+    val publicBoards: Boolean = true,
 ) {
+    /** Nobody else sees the Inbox. An unknown board is not there anymore. */
+    fun can(board: Long?, role: Role) = board == null || (board(board)?.role ?: Role.Viewer) >= role
+
+    fun canEdit(list: CardList) = can(list.boardId, Role.Editor)
+
+    /** The role for a card. The state does not have the boards of cards from the archive. */
+    fun roleOf(card: Card): Role = list(card.listId)?.let { list -> if (list.boardId == null) Role.Admin else board(list.boardId)?.role }
+        ?: card.role ?: if (card.boardId == null) Role.Admin else board(card.boardId)?.role ?: Role.Viewer
+
+    fun boardOf(card: Card): Long? = list(card.listId)?.boardId ?: card.boardId
+
+    /** Each team has its labels, and each person has own ones for the Inbox and the own boards. */
+    fun labelsFor(board: Long?): List<Label> {
+        val team = board?.let(::board)?.teamId
+        return labels.filter { it.teamId == team }
+    }
+
+    /** Guests use the labels of a team, but only its members change them. */
+    fun canMakeLabels(board: Long?) = board?.let(::board)?.teamId.let { team -> team == null || teams.any { it.id == team } }
+
+    /** The people who can work on the cards of a board. This person comes first. */
+    fun peopleOf(board: Long?): List<Person> {
+        val ids = members.find { it.boardId == board }?.userIds.orEmpty()
+        return people.filter { it.id in ids }.sortedByDescending { it.id == user?.id }
+    }
+
+    /** Whether this person wrote a comment. Older servers have only one person. */
+    fun isMine(comment: Comment) = user == null || comment.author?.id == user.id
+
     val inbox: CardList? get() = lists.find { it.id == INBOX }
 
     fun board(id: Long) = boards.find { it.id == id }
@@ -53,6 +91,7 @@ data class AppState(
         return AppState(
             answer.revision, answer.maxUpload, answer.mcpUrl, answer.preferences,
             answer.boards, answer.lists, answer.labels, cards,
+            answer.user, answer.teams, answer.people, answer.members, answer.unread, answer.mail, answer.publicBoards,
         ).counted()
     }
 

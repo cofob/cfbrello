@@ -18,10 +18,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    app::{App, OWNER, RequestKey},
+    app::{App, RequestKey},
     error::Result,
     events::{self, changes},
-    oauth,
+    notify, oauth,
     store::*,
 };
 
@@ -64,6 +64,13 @@ pub fn router() -> Router<App> {
 
 #[derive(Serialize)]
 struct Me {
+    user: User,
+    /// Notifications that the person did not read.
+    unread: i64,
+    /// The server can send mails.
+    mail: bool,
+    /// The administrators allow public boards.
+    public_boards: bool,
     mcp_url: String,
     max_upload: u64,
     preferences: Preferences,
@@ -71,10 +78,21 @@ struct Me {
     revision: i64,
 }
 
-async fn me(State(app): State<App>) -> Answer<Me> {
+async fn me(State(app): State<App>, actor: Actor) -> Answer<Me> {
     let revision = app.revision().await?;
-    let preferences = app.store().preferences().await?;
-    Ok(Json(Me { mcp_url: app.config.mcp_url(), max_upload: app.config.max_upload(), preferences, revision }))
+    let store = app.store(&actor);
+    let (user, preferences) = (store.user().await?, store.preferences().await?);
+    let (unread, settings) = (store.unread().await?, store.settings().await?);
+    Ok(Json(Me {
+        user,
+        unread,
+        mail: notify::is_available(&app),
+        public_boards: settings.public_boards,
+        mcp_url: app.config.mcp_url(),
+        max_upload: app.config.max_upload(),
+        preferences,
+        revision,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -84,6 +102,13 @@ struct SyncQuery {
 
 #[derive(Serialize)]
 struct Sync {
+    unread: i64,
+    mail: bool,
+    public_boards: bool,
+    /// If another person is signed in now, the app forgets everything that it has.
+    user: User,
+    teams: Vec<Team>,
+    people: Vec<Person>,
     max_upload: u64,
     mcp_url: String,
     preferences: Preferences,
@@ -92,27 +117,34 @@ struct Sync {
 }
 
 /// Everything that the app shows without a connection, or what changed after a revision.
-async fn sync(State(app): State<App>, Query(query): Query<SyncQuery>) -> Answer<Sync> {
+async fn sync(State(app): State<App>, actor: Actor, Query(query): Query<SyncQuery>) -> Answer<Sync> {
+    let store = app.store(&actor);
     Ok(Json(Sync {
+        unread: store.unread().await?,
+        mail: notify::is_available(&app),
+        public_boards: store.settings().await?.public_boards,
+        user: store.user().await?,
+        teams: store.teams().await?,
+        people: store.people().await?,
         max_upload: app.config.max_upload(),
         mcp_url: app.config.mcp_url(),
         // The preferences have no old state that another change needs, so they can be newer than the revision.
-        preferences: app.store().preferences().await?,
-        snapshot: app.store().snapshot(query.after).await?,
+        preferences: store.preferences().await?,
+        snapshot: store.snapshot(query.after).await?,
     }))
 }
 
-async fn set_preferences(State(app): State<App>, Json(new): Json<Preferences>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.set_preferences(&new)).await?;
+async fn set_preferences(State(app): State<App>, actor: Actor, Json(new): Json<Preferences>) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.set_preferences(&new)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn images(State(app): State<App>) -> Answer<Vec<Image>> {
-    Ok(Json(app.store().images().await?))
+async fn images(State(app): State<App>, actor: Actor) -> Answer<Vec<Image>> {
+    Ok(Json(app.store(&actor).images().await?))
 }
 
-async fn delete_image(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.delete_image(id).await).await?;
+async fn delete_image(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.delete_image(id).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -122,9 +154,14 @@ struct EventsQuery {
 }
 
 /// Tells the browser which boards and cards changed. After a break, the browser sends the last ID that it knows.
-async fn events(State(app): State<App>, Query(query): Query<EventsQuery>, headers: HeaderMap) -> Response {
+async fn events(
+    State(app): State<App>,
+    actor: Actor,
+    Query(query): Query<EventsQuery>,
+    headers: HeaderMap,
+) -> Response {
     let last = headers.get("last-event-id").and_then(|id| id.to_str().ok()?.parse().ok());
-    let events = changes(&app, last.or(query.after), App::STREAM).map(|event| {
+    let events = changes(&app, &actor, last.or(query.after), App::STREAM).map(|event| {
         let event = match event {
             events::Event::Changed { revision, change } => {
                 Event::default().event("change").id(revision.to_string()).data(json!(change).to_string())
@@ -144,8 +181,8 @@ struct Before {
     before: Option<i64>,
 }
 
-async fn boards(State(app): State<App>) -> Answer<Vec<Board>> {
-    Ok(Json(app.store().boards(false).await?))
+async fn boards(State(app): State<App>, actor: Actor) -> Answer<Vec<Board>> {
+    Ok(Json(app.store(&actor).boards(false).await?))
 }
 
 #[derive(Deserialize)]
@@ -154,29 +191,48 @@ struct NewBoard {
     color: Color,
     #[serde(default)]
     lists: Vec<String>,
+    /// Without it, only this person sees the board.
+    team_id: Option<i64>,
 }
 
-async fn create_board(State(app): State<App>, key: RequestKey, Json(new): Json<NewBoard>) -> Answer<Board> {
-    let id = app.create(OWNER, &key, async |store| store.create_board(&new.name, new.color, &new.lists).await).await?;
-    Ok(Json(app.store().board(id).await?))
+async fn create_board(
+    State(app): State<App>,
+    actor: Actor,
+    key: RequestKey,
+    Json(new): Json<NewBoard>,
+) -> Answer<Board> {
+    let id = app
+        .create(&actor, &key, async |store| store.create_board(&new.name, new.color, &new.lists, new.team_id).await)
+        .await?;
+    Ok(Json(app.store(&actor).board(id).await?))
 }
 
-async fn board(State(app): State<App>, Path(id): Path<i64>) -> Answer<BoardWithLists> {
-    Ok(Json(app.store().board_with_lists(id).await?))
+async fn board(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Answer<BoardWithLists> {
+    Ok(Json(app.store(&actor).board_with_lists(id).await?))
 }
 
-async fn update_board(State(app): State<App>, Path(id): Path<i64>, Json(patch): Json<BoardPatch>) -> Answer<Board> {
-    app.mutate(OWNER, async |store| store.update_board(id, &patch).await).await?;
-    Ok(Json(app.store().board(id).await?))
+async fn update_board(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    Json(patch): Json<BoardPatch>,
+) -> Answer<Board> {
+    app.mutate(&actor, async |store| store.update_board(id, &patch).await).await?;
+    Ok(Json(app.store(&actor).board(id).await?))
 }
 
-async fn delete_board(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.delete_board(id).await).await?;
+async fn delete_board(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.delete_board(id).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn move_board(State(app): State<App>, Path(id): Path<i64>, Json(to): Json<Before>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.move_board(id, to.before).await).await?;
+async fn move_board(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    Json(to): Json<Before>,
+) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.move_board(id, to.before).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -187,31 +243,42 @@ struct NewList {
 
 async fn create_list(
     State(app): State<App>,
+    actor: Actor,
     Path(id): Path<i64>,
     key: RequestKey,
     Json(new): Json<NewList>,
 ) -> Answer<List> {
-    let id = app.create(OWNER, &key, async |store| store.create_list(id, &new.name, Color::Gray).await).await?;
-    Ok(Json(app.store().list(id).await?))
+    let id = app.create(&actor, &key, async |store| store.create_list(id, &new.name, Color::Gray).await).await?;
+    Ok(Json(app.store(&actor).list(id).await?))
 }
 
-async fn update_list(State(app): State<App>, Path(id): Path<i64>, Json(patch): Json<ListPatch>) -> Answer<List> {
-    app.mutate(OWNER, async |store| store.update_list(id, &patch).await).await?;
-    Ok(Json(app.store().list(id).await?))
+async fn update_list(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    Json(patch): Json<ListPatch>,
+) -> Answer<List> {
+    app.mutate(&actor, async |store| store.update_list(id, &patch).await).await?;
+    Ok(Json(app.store(&actor).list(id).await?))
 }
 
-async fn delete_list(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.delete_list(id).await).await?;
+async fn delete_list(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.delete_list(id).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn move_list(State(app): State<App>, Path(id): Path<i64>, Json(to): Json<Before>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.move_list(id, to.before).await).await?;
+async fn move_list(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    Json(to): Json<Before>,
+) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.move_list(id, to.before).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn inbox(State(app): State<App>) -> Answer<ListWithCards> {
-    Ok(Json(app.store().inbox().await?))
+async fn inbox(State(app): State<App>, actor: Actor) -> Answer<ListWithCards> {
+    Ok(Json(app.store(&actor).inbox().await?))
 }
 
 #[derive(Deserialize)]
@@ -220,27 +287,37 @@ struct CardIds {
 }
 
 /// The cards that a text mentions. IDs without a card are left out.
-async fn cards(State(app): State<App>, Query(query): Query<CardIds>) -> Answer<Vec<LocatedCard>> {
+async fn cards(State(app): State<App>, actor: Actor, Query(query): Query<CardIds>) -> Answer<Vec<LocatedCard>> {
     let ids: Vec<i64> = query.ids.split(',').filter_map(|id| id.parse().ok()).take(200).collect();
-    Ok(Json(app.store().located_cards(&ids).await?))
+    Ok(Json(app.store(&actor).located_cards(&ids).await?))
 }
 
-async fn create_card(State(app): State<App>, key: RequestKey, Json(new): Json<NewCard>) -> Answer<LocatedCard> {
-    let id = app.create(OWNER, &key, async |store| store.create_card(&new).await).await?;
-    Ok(Json(app.store().located_card(id).await?))
+async fn create_card(
+    State(app): State<App>,
+    actor: Actor,
+    key: RequestKey,
+    Json(new): Json<NewCard>,
+) -> Answer<LocatedCard> {
+    let id = app.create(&actor, &key, async |store| store.create_card(&new).await).await?;
+    Ok(Json(app.store(&actor).located_card(id).await?))
 }
 
-async fn card(State(app): State<App>, Path(id): Path<i64>) -> Answer<CardDetails> {
-    Ok(Json(app.store().card(id).await?))
+async fn card(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Answer<CardDetails> {
+    Ok(Json(app.store(&actor).card(id).await?))
 }
 
-async fn update_card(State(app): State<App>, Path(id): Path<i64>, Json(patch): Json<CardPatch>) -> Answer<LocatedCard> {
-    app.mutate(OWNER, async |store| store.update_card(id, &patch).await).await?;
-    Ok(Json(app.store().located_card(id).await?))
+async fn update_card(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    Json(patch): Json<CardPatch>,
+) -> Answer<LocatedCard> {
+    app.mutate(&actor, async |store| store.update_card(id, &patch).await).await?;
+    Ok(Json(app.store(&actor).located_card(id).await?))
 }
 
-async fn delete_card(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.delete_card(id).await).await?;
+async fn delete_card(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.delete_card(id).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -250,9 +327,14 @@ struct CardPlace {
     before: Option<i64>,
 }
 
-async fn move_card(State(app): State<App>, Path(id): Path<i64>, Json(to): Json<CardPlace>) -> Answer<LocatedCard> {
-    app.mutate(OWNER, async |store| store.move_card(id, to.list_id, to.before).await).await?;
-    Ok(Json(app.store().located_card(id).await?))
+async fn move_card(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    Json(to): Json<CardPlace>,
+) -> Answer<LocatedCard> {
+    app.mutate(&actor, async |store| store.move_card(id, to.list_id, to.before).await).await?;
+    Ok(Json(app.store(&actor).located_card(id).await?))
 }
 
 #[derive(Deserialize)]
@@ -263,26 +345,28 @@ struct ChecklistBody {
 
 async fn create_checklist(
     State(app): State<App>,
+    actor: Actor,
     Path(card): Path<i64>,
     key: RequestKey,
     Json(body): Json<ChecklistBody>,
 ) -> Answer<Checklist> {
     let id =
-        app.create(OWNER, &key, async |store| store.save_checklist(card, None, &body.name, &body.items).await).await?;
-    Ok(Json(app.store().checklist(card, id).await?))
+        app.create(&actor, &key, async |store| store.save_checklist(card, None, &body.name, &body.items).await).await?;
+    Ok(Json(app.store(&actor).checklist(card, id).await?))
 }
 
 async fn update_checklist(
     State(app): State<App>,
+    actor: Actor,
     Path((card, id)): Path<(i64, i64)>,
     Json(body): Json<ChecklistBody>,
 ) -> Answer<Checklist> {
-    app.mutate(OWNER, async |store| store.save_checklist(card, Some(id), &body.name, &body.items).await).await?;
-    Ok(Json(app.store().checklist(card, id).await?))
+    app.mutate(&actor, async |store| store.save_checklist(card, Some(id), &body.name, &body.items).await).await?;
+    Ok(Json(app.store(&actor).checklist(card, id).await?))
 }
 
-async fn delete_checklist(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.delete_checklist(id).await).await?;
+async fn delete_checklist(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.delete_checklist(id).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -291,38 +375,52 @@ struct Done {
     done: bool,
 }
 
-async fn check_item(State(app): State<App>, Path(id): Path<i64>, Json(body): Json<Done>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.check_item(id, body.done).await).await?;
+async fn check_item(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    Json(body): Json<Done>,
+) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.check_item(id, body.done).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
 struct CommentBody {
     body: String,
+    /// Files come after the comment, so it can be without text.
+    #[serde(default)]
+    with_files: bool,
 }
 
 async fn create_comment(
     State(app): State<App>,
+    actor: Actor,
     Path(card): Path<i64>,
     key: RequestKey,
     Json(new): Json<CommentBody>,
 ) -> Answer<Comment> {
-    let id = app.create(OWNER, &key, async |store| store.add_comment(card, &new.body).await).await?;
-    Ok(Json(app.store().comment(id).await?))
+    let id = app.create(&actor, &key, async |store| store.add_comment(card, &new.body, new.with_files).await).await?;
+    Ok(Json(app.store(&actor).comment(id).await?))
 }
 
-async fn update_comment(State(app): State<App>, Path(id): Path<i64>, Json(new): Json<CommentBody>) -> Answer<Comment> {
-    app.mutate(OWNER, async |store| store.update_comment(id, &new.body).await).await?;
-    Ok(Json(app.store().comment(id).await?))
+async fn update_comment(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    Json(new): Json<CommentBody>,
+) -> Answer<Comment> {
+    app.mutate(&actor, async |store| store.update_comment(id, &new.body).await).await?;
+    Ok(Json(app.store(&actor).comment(id).await?))
 }
 
-async fn delete_comment(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.delete_comment(id).await).await?;
+async fn delete_comment(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.delete_comment(id).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn delete_attachment(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.delete_attachment(id).await).await?;
+async fn delete_attachment(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.delete_attachment(id).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -330,24 +428,36 @@ async fn delete_attachment(State(app): State<App>, Path(id): Path<i64>) -> Resul
 struct LabelBody {
     name: String,
     color: Color,
+    /// Only for a new label.
+    team_id: Option<i64>,
 }
 
-async fn labels(State(app): State<App>) -> Answer<Vec<Label>> {
-    Ok(Json(app.store().labels().await?))
+async fn labels(State(app): State<App>, actor: Actor) -> Answer<Vec<Label>> {
+    Ok(Json(app.store(&actor).labels().await?))
 }
 
-async fn create_label(State(app): State<App>, key: RequestKey, Json(new): Json<LabelBody>) -> Answer<Label> {
-    let create = async |store: Store| Ok(store.save_label(None, &new.name, new.color).await?.id);
-    let id = app.create(OWNER, &key, create).await?;
-    Ok(Json(app.store().label(id).await?))
+async fn create_label(
+    State(app): State<App>,
+    actor: Actor,
+    key: RequestKey,
+    Json(new): Json<LabelBody>,
+) -> Answer<Label> {
+    let create = async |store: Store| Ok(store.save_label(None, &new.name, new.color, new.team_id).await?.id);
+    let id = app.create(&actor, &key, create).await?;
+    Ok(Json(app.store(&actor).label(id).await?))
 }
 
-async fn update_label(State(app): State<App>, Path(id): Path<i64>, Json(new): Json<LabelBody>) -> Answer<Label> {
-    Ok(Json(app.mutate(OWNER, async |store| store.save_label(Some(id), &new.name, new.color).await).await?))
+async fn update_label(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    Json(new): Json<LabelBody>,
+) -> Answer<Label> {
+    Ok(Json(app.mutate(&actor, async |store| store.save_label(Some(id), &new.name, new.color, None).await).await?))
 }
 
-async fn delete_label(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    app.mutate(OWNER, async |store| store.delete_label(id).await).await?;
+async fn delete_label(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.mutate(&actor, async |store| store.delete_label(id).await).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -356,8 +466,8 @@ struct SearchQuery {
     q: String,
 }
 
-async fn search(State(app): State<App>, Query(query): Query<SearchQuery>) -> Answer<Vec<SearchHit>> {
-    Ok(Json(app.store().search(&query.q).await?))
+async fn search(State(app): State<App>, actor: Actor, Query(query): Query<SearchQuery>) -> Answer<Vec<SearchHit>> {
+    Ok(Json(app.store(&actor).search(&query.q).await?))
 }
 
 #[derive(Deserialize)]
@@ -366,18 +476,25 @@ struct DueQuery {
     to: Option<String>,
     #[serde(default)]
     done: bool,
+    /// Without cards of teams that other people work on.
+    #[serde(default)]
+    own: bool,
 }
 
-async fn due(State(app): State<App>, Query(query): Query<DueQuery>) -> Answer<Vec<LocatedCard>> {
-    Ok(Json(app.store().due_cards(query.from.as_deref(), query.to.as_deref(), query.done).await?))
+async fn due(State(app): State<App>, actor: Actor, Query(query): Query<DueQuery>) -> Answer<Vec<LocatedCard>> {
+    Ok(Json(app.store(&actor).due_cards(query.from.as_deref(), query.to.as_deref(), query.done, query.own).await?))
 }
 
-async fn archived_cards(State(app): State<App>, Query(filter): Query<ArchiveFilter>) -> Answer<ArchivePage> {
-    Ok(Json(app.store().archive_page(&filter).await?))
+async fn archived_cards(
+    State(app): State<App>,
+    actor: Actor,
+    Query(filter): Query<ArchiveFilter>,
+) -> Answer<ArchivePage> {
+    Ok(Json(app.store(&actor).archive_page(&filter).await?))
 }
 
-async fn archive(State(app): State<App>) -> Answer<Value> {
-    let store = app.store();
+async fn archive(State(app): State<App>, actor: Actor) -> Answer<Value> {
+    let store = app.store(&actor);
     Ok(Json(json!({
         "boards": store.boards(true).await?,
         "lists": store.archived_lists().await?,

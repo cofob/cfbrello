@@ -2,6 +2,7 @@
 <script lang="ts">
   import { Button, Popover, Select, Stack } from "@cofob2/design-system-svelte";
   import { ChevronDown } from "@lucide/svelte";
+  import { atLeast } from "../lib/access.svelte";
   import { api } from "../lib/api";
   import { INBOX, store } from "../lib/store.svelte";
   import type { BoardWithLists, LocatedCard } from "../lib/types";
@@ -42,7 +43,7 @@
     <Select
       label="Board"
       bind:value={board}
-      options={[{ value: "inbox", label: "Inbox" }, ...store.boards.map(({ id, name }) => ({ value: String(id), label: name }))]}
+      options={[{ value: "inbox", label: "Inbox" }, ...store.boards.filter(({ role }) => atLeast(role, "editor")).map(({ id, name }) => ({ value: String(id), label: name }))]}
     />
     {#if board !== "inbox"}<Select label="List" bind:value={list} {options} />{/if}
     <Button size="sm" disabled={board !== "inbox" && !list} onclick={move}>Move</Button>

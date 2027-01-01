@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -79,7 +80,11 @@ fun PlannerPage() {
             // The calendar also works without Google.
         }
     }
-    val cards = remember(state.cards) { state.cards.values.mapNotNull { card -> Due.parse(card.due)?.let { it to card } }.sortedBy { (due) -> due.toString() } }
+    val settings by model.app.settings.values.collectAsState()
+    val me = state.user?.id
+    // Cards of the Inbox and of own boards, and those of teams that this person works on.
+    fun isOwn(card: Card) = state.boardOf(card)?.let(state::board)?.teamId == null || card.assignees.any { it.id == me }
+    val cards = remember(state.cards, state.boards, settings.ownPlanner) { state.cards.values.filter { !settings.ownPlanner || isOwn(it) }.mapNotNull { card -> Due.parse(card.due)?.let { it to card } }.sortedBy { (due) -> due.toString() } }
     val byDay = remember(cards) {
         val days = cards.flatMap { (due, card) ->
             generateSequence(card.firstDay) { it.plusDays(1) }.takeWhile { it <= due.date }.take(MAX_DAYS).map { it to card }
@@ -120,6 +125,11 @@ fun PlannerPage() {
     }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Planner") {
+            if (state.boards.any { it.teamId != null }) {
+                CfButton({ model.app.settings.change { it.copy(ownPlanner = !it.ownPlanner) } }, variant = CfButtonVariant.Ghost, size = CfSize.Sm) {
+                    Text(if (settings.ownPlanner) "Only mine" else "Everybody")
+                }
+            }
             CfButton({ day = today; month = YearMonth.from(today) }, variant = CfButtonVariant.Secondary, size = CfSize.Sm) { Text("Today") }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {

@@ -38,10 +38,11 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn save(&self) -> Statement {
+    pub fn save(&self, user: i64) -> Statement {
         sql!(
-            "INSERT OR REPLACE INTO google_link (card_id, kind, remote_id, title, start, due, done, notes)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO google_card (user_id, card_id, kind, remote_id, title, start, due, done, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            user,
             self.card_id,
             self.kind,
             self.remote_id,
@@ -53,8 +54,8 @@ impl Link {
         )
     }
 
-    pub fn forget(&self) -> Statement {
-        sql!("DELETE FROM google_link WHERE card_id = ?", self.card_id)
+    pub fn forget(&self, user: i64) -> Statement {
+        sql!("DELETE FROM google_card WHERE user_id = ? AND card_id = ?", user, self.card_id)
     }
 }
 
@@ -70,18 +71,22 @@ pub struct SharedCard {
 
 impl Store {
     pub async fn links(&self) -> Result<Vec<Link>> {
-        self.db.all(sql!("SELECT * FROM google_link ORDER BY card_id")).await
+        self.db.all(sql!("SELECT * FROM google_card WHERE user_id = ? ORDER BY card_id", self.me()?)).await
     }
 
-    /// Cards that Google has or must get. A card that is done does not go to Google for the first time, and a card
-    /// that shows an event is already there.
+    /// Cards that the Google account of the person has or must get: those of the Inbox, of own boards, and those of teams
+    /// that the person works on. A card that is done does not go to Google for the first time, and a card that shows an
+    /// event is already there.
     pub async fn shared_cards(&self) -> Result<Vec<SharedCard>> {
         let query = format!(
             "SELECT c.id, c.title, c.start, c.due, c.done_at IS NOT NULL AS done, substr(c.description, 1, 2000) AS description
-             {TABLES} WHERE {VISIBLE} AND c.id NOT IN (SELECT card_id FROM google_import) AND (c.due IS NOT NULL AND c.done_at IS NULL
-               OR c.id IN (SELECT card_id FROM google_link)) ORDER BY c.id"
+             {TABLES} WHERE {VISIBLE} AND {}
+             AND (board.team_id IS NULL OR c.id IN (SELECT card_id FROM card_assignee WHERE user_id = ?1))
+             AND c.id NOT IN (SELECT card_id FROM google_event) AND (c.due IS NOT NULL AND c.done_at IS NULL
+               OR c.id IN (SELECT card_id FROM google_card WHERE user_id = ?1)) ORDER BY c.id",
+            self.viewer().sees()
         );
-        self.db.all(sql!(query)).await
+        self.db.all(sql!(query, self.me()?)).await
     }
 
     /// Adds a card to the Inbox for something new in Google.
@@ -92,26 +97,35 @@ impl Store {
             start: start.clone(),
             due: due.clone(),
             label_ids: None,
+            assignee_ids: None,
         };
         let new = NewCard { list_id: INBOX, title: title.clone(), top: false, fields };
         let card_id = self.create_card(&new).await?;
-        self.write(Link { card_id, ..link.clone() }.save());
+        self.write(Link { card_id, ..link.clone() }.save(self.me()?));
         Ok(())
     }
 
     /// Changes a card after a change in Google. `new` is None if the event or the task is not there anymore.
     /// A field that also changed here keeps its value, and the next step sends it to Google.
     pub async fn pull(&self, link: &Link, new: Option<&Link>) -> Result<()> {
-        let card = match self.located_card(link.card_id).await {
-            Ok(card) if !card.card.archived => card.card,
+        let me = self.me()?;
+        let LocatedCard { card, board_id, .. } = match self.located_card(link.card_id).await {
+            Ok(card) if !card.card.archived => card,
             Ok(_) | Err(Error::NotFound) => return Ok(()),
             Err(error) => return Err(error),
         };
+        // The next step brings the old state back to Google. A card of a team does not go to the archive because one
+        // person deleted a task.
+        let of_team = matches!(self.scope(board_id).await?, Scope::Team(_));
+        if !self.is_allowed(board_id, Role::Editor).await? || (new.is_none() && of_team) {
+            self.write(new.map_or_else(|| link.forget(me), |new| new.save(me)));
+            return Ok(());
+        }
         let old = &link.item;
         let mut patch = CardPatch::default();
         match new {
             Some(new) => {
-                self.write(new.save());
+                self.write(new.save(me));
                 let new = &new.item;
                 patch.title = (new.title != old.title && card.title == old.title).then(|| new.title.clone());
                 // The start and the due date belong together.
@@ -124,7 +138,7 @@ impl Store {
                 patch.done = (new.done != old.done && card.done == old.done).then_some(new.done);
             }
             None => {
-                self.write(link.forget());
+                self.write(link.forget(me));
                 if card.done || card.start != old.start || card.due != old.due || card.title != old.title {
                     return Ok(());
                 }
@@ -139,40 +153,58 @@ impl Store {
 
     /// Calendars whose events become cards. The board can be in the archive.
     pub async fn imported_calendars(&self) -> Result<Vec<ImportedCalendar>> {
-        self.db.all(sql!("SELECT id, board_id, label_id FROM google_calendar ORDER BY id")).await
+        self.db
+            .all(sql!("SELECT id, board_id, label_id FROM google_source WHERE user_id = ? ORDER BY id", self.me()?))
+            .await
     }
 
     /// Open cards of calendars that are not here anymore go to the archive. A new label replaces the old one.
     pub async fn import_calendars(&self, calendars: &[ImportedCalendar]) -> Result<()> {
+        let me = self.me()?;
         let kept = json!(calendars.iter().map(|calendar| &calendar.id).collect::<Vec<_>>()).to_string();
         let gone = "calendar_id NOT IN (SELECT value FROM json_each(?))";
         let open = format!(
-            "SELECT i.card_id AS id FROM google_import i JOIN card c ON c.id = i.card_id
-             WHERE {gone} AND i.occurrence IS NOT NULL AND c.archived_at IS NULL AND c.done_at IS NULL ORDER BY c.id"
+            "SELECT i.card_id AS id FROM google_event i JOIN card c ON c.id = i.card_id
+             JOIN list ON list.id = c.list_id WHERE {gone} AND i.user_id = ? AND {} AND i.occurrence IS NOT NULL AND c.archived_at IS NULL AND c.done_at IS NULL ORDER BY c.id",
+            self.viewer().sees()
         );
-        for card in self.db.all::<Id>(sql!(open, kept)).await? {
+        for card in self.db.all::<Id>(sql!(open, kept, me)).await? {
+            if !self.is_allowed(self.located_card(card.id).await?.board_id, Role::Editor).await? {
+                continue;
+            }
             self.edit_card(card.id, &CardPatch { archived: Some(true), ..Default::default() }).await?;
         }
-        self.write(sql!(format!("DELETE FROM google_import WHERE {gone}"), kept));
+        self.write(sql!(format!("DELETE FROM google_event WHERE {gone} AND user_id = ?"), kept, me));
         for old in self.imported_calendars().await? {
             if let Some(new) = calendars.iter().find(|new| new.id == old.id && new.label_id != old.label_id) {
                 self.replace_label(&old, new.label_id).await?;
             }
         }
-        self.write(sql!("DELETE FROM google_calendar"));
+        self.write(sql!("DELETE FROM google_source WHERE user_id = ?", me));
         for ImportedCalendar { id, board_id, label_id } in calendars {
-            self.board(*board_id).await?;
-            let insert = "INSERT INTO google_calendar (id, board_id, label_id) VALUES (?, ?, ?)";
-            self.write(sql!(insert, id, board_id, label_id));
+            self.require(Some(*board_id), Role::Editor).await?;
+            if let Some(label) = label_id {
+                self.check_labels(&[*label], Some(*board_id)).await?;
+            }
+            let insert = "INSERT INTO google_source (user_id, id, board_id, label_id) VALUES (?, ?, ?, ?)";
+            self.write(sql!(insert, me, id, board_id, label_id));
         }
-        self.write(sql!("UPDATE google_account SET imported_at = 0"));
+        self.write(sql!("UPDATE google_user SET imported_at = 0 WHERE user_id = ?", me));
         Ok(())
     }
 
     async fn replace_label(&self, calendar: &ImportedCalendar, label: Option<i64>) -> Result<()> {
-        let query = "SELECT c.id FROM google_import i JOIN card c ON c.id = i.card_id WHERE i.calendar_id = ?";
-        for Id { id } in self.db.all(sql!(query, calendar.id)).await? {
-            let card = self.located_card(id).await?.card;
+        let query = format!(
+            "SELECT c.id {TABLES} JOIN google_event i ON c.id = i.card_id WHERE i.calendar_id = ? AND i.user_id = ?
+             AND list.board_id = ? AND {}",
+            self.viewer().sees()
+        );
+        // A card on another board can belong to another team, which does not have this label.
+        for Id { id } in self.db.all(sql!(query, calendar.id, self.me()?, calendar.board_id)).await? {
+            let LocatedCard { card, board_id, .. } = self.located_card(id).await?;
+            if !self.is_allowed(board_id, Role::Editor).await? {
+                continue;
+            }
             let mut labels: Vec<i64> = card.labels.iter().map(|label| label.id).collect();
             labels.retain(|&id| Some(id) != calendar.label_id && Some(id) != label);
             labels.extend(label);
@@ -185,10 +217,11 @@ impl Store {
     pub async fn imported_events(&self) -> Result<Vec<ImportedEvent>> {
         let query = format!(
             "SELECT i.calendar_id, i.event_id, coalesce(i.occurrence, i.done_occurrence) AS occurrence {TABLES}
-             JOIN google_import i ON i.card_id = c.id
-             WHERE {VISIBLE} AND coalesce(i.occurrence, i.done_occurrence) IS NOT NULL"
+             JOIN google_event i ON i.card_id = c.id
+             WHERE {VISIBLE} AND {} AND i.user_id = ? AND coalesce(i.occurrence, i.done_occurrence) IS NOT NULL",
+            self.viewer().sees()
         );
-        self.db.all(sql!(query)).await
+        self.db.all(sql!(query, self.me()?)).await
     }
 
     /// Compares the cards of a calendar with its next events, which are in the order of their time.
@@ -200,10 +233,15 @@ impl Store {
         clock: &Clock,
         apply: bool,
     ) -> Result<bool> {
+        // A card that somebody moved to another place can be out of reach. Then it stays as it is.
+        let me = self.me()?;
         let query = "SELECT i.event_id, i.card_id, i.occurrence, i.done_occurrence, i.url, c.title, c.start, c.due,
-              c.done_at IS NOT NULL AS done, c.archived_at IS NOT NULL AS archived
-            FROM google_import i LEFT JOIN card c ON c.id = i.card_id WHERE i.calendar_id = ?";
-        let known: Vec<Import> = self.db.all(sql!(query, calendar.id)).await?;
+              CASE WHEN c.id IS NOT NULL THEN c.done_at IS NOT NULL END AS done, c.archived_at IS NOT NULL AS archived,
+              coalesce(list.owner_id = ?2, 0) OR EXISTS (SELECT 1 FROM board_access a
+                WHERE a.board_id = list.board_id AND a.user_id = ?2 AND a.role >= 3) AS editable
+            FROM google_event i LEFT JOIN card c ON c.id = i.card_id LEFT JOIN list ON list.id = c.list_id
+            WHERE i.calendar_id = ?1 AND i.user_id = ?2";
+        let known: Vec<Import> = self.db.all(sql!(query, calendar.id, me)).await?;
         let mut changed = false;
         for old in &known {
             let Some(step) = old.next(events, clock) else { continue };
@@ -232,12 +270,14 @@ impl Store {
             due: period.due,
             start: period.start,
             label_ids: calendar.label_id.map(|label| vec![label]),
+            assignee_ids: None,
         };
         let card_id = self.create_card(&NewCard { list_id, title: event.title.clone(), top: false, fields }).await?;
         self.write(sql!(
-            "INSERT INTO google_import (card_id, calendar_id, event_id, occurrence, repeats, url)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO google_event (card_id, user_id, calendar_id, event_id, occurrence, repeats, url)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
             card_id,
+            self.me()?,
             calendar.id,
             event.event_id,
             event.occurrence,
@@ -250,7 +290,7 @@ impl Store {
     /// The list by the date, or the first list that is not for done cards.
     async fn event_list(&self, board: i64, period: &Period) -> Result<Option<i64>> {
         if let Some(list) = self.dated_list(Some(board), period).await? {
-            return Ok(Some(list.id));
+            return Ok(Some(list.id.get()));
         }
         let first = "SELECT id FROM list WHERE board_id = ? AND archived_at IS NULL AND NOT collects_done
             AND mark_cards <> 'done' ORDER BY position, id LIMIT 1";
@@ -279,7 +319,7 @@ impl Store {
             self.edit_card(id, &patch).await?;
         }
         self.write(sql!(
-            "UPDATE google_import SET occurrence = ?, done_occurrence = ?, url = coalesce(?, url) WHERE card_id = ?",
+            "UPDATE google_event SET occurrence = ?, done_occurrence = ?, url = coalesce(?, url) WHERE card_id = ?",
             event.map(|event| &event.occurrence),
             old.done_until(),
             event.map(|event| &event.url),
@@ -290,7 +330,7 @@ impl Store {
             && old.done == Some(true)
         {
             let place = self.located_card(id).await?;
-            let list = self.list(place.card.list_id).await?;
+            let list = self.list(place.card.list_id.get()).await?;
             let period = Period { start: event.start.clone(), due: Some(event.due.clone()) };
             if (list.collects_done || list.mark_cards == Mark::Done)
                 && let Some(board) = list.board_id
@@ -348,6 +388,8 @@ struct Import {
     done: Option<bool>,
     #[serde(deserialize_with = "flag")]
     archived: bool,
+    #[serde(deserialize_with = "flag")]
+    editable: bool,
 }
 
 fn maybe_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
@@ -372,7 +414,7 @@ impl Import {
     }
 
     fn next<'a>(&self, events: &'a [Occurrence], clock: &Clock) -> Option<Step<'a>> {
-        let done = self.done?;
+        let done = self.done.filter(|_| self.editable)?;
         // The owner does not want to see this card.
         if self.archived && !done && self.occurrence.is_some() {
             return None;

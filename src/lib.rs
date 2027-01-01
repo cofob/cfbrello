@@ -11,8 +11,12 @@ mod fetch;
 mod files;
 pub mod google;
 mod mcp;
+pub mod notify;
 mod oauth;
+mod people;
 pub mod platform;
+mod public;
+pub mod push;
 mod secret;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod server;
@@ -36,15 +40,21 @@ media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none
 
 /// All routes without the frontend.
 pub fn routes(app: App) -> Router {
-    let owner = middleware::from_fn_with_state(app.clone(), auth::require_owner);
-    let api = api::router().fallback(|| async { error::Error::NotFound }).layer(owner.clone());
-    let google = google::router().route_layer(owner.clone());
+    let user = middleware::from_fn_with_state(app.clone(), auth::require_user);
+    let api = api::router()
+        .merge(people::router())
+        .merge(notify::router())
+        .merge(push::router())
+        .fallback(|| async { error::Error::NotFound })
+        .layer(user.clone());
+    let google = google::router().route_layer(user.clone());
     let files = Router::new()
         .route("/api/cards/{id}/attachments", post(files::upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/comments/{id}/attachments", post(files::upload_to_comment).layer(DefaultBodyLimit::disable()))
         .route("/api/attachments/{id}/{name}", get(files::download))
         .route("/api/images", post(files::upload_image).layer(DefaultBodyLimit::disable()))
         .route("/api/images/{id}", get(files::download_image))
-        .route_layer(owner)
+        .route_layer(user)
         // Only the browser approves clients, so that the token of the app cannot make other tokens.
         .route(
             "/api/consent/{id}",
@@ -58,6 +68,9 @@ pub fn routes(app: App) -> Router {
         .merge(auth::router())
         .merge(oauth::router())
         .merge(files)
+        .merge(people::public_router())
+        .merge(notify::public_router())
+        .merge(public::router())
         .merge(google)
         .merge(mcp::router(&app))
         .route("/healthz", get(|| async { "ok" }))

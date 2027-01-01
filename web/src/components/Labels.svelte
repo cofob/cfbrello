@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Label } from "../lib/types";
 
-  let { labels }: { labels: Label[] } = $props();
+  let { labels }: { labels: Pick<Label, "id" | "name" | "color">[] } = $props();
 </script>
 
 <ul class="labels" aria-label="Labels">

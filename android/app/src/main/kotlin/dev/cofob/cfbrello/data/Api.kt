@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.Callback
@@ -144,12 +145,13 @@ internal suspend fun Api.send(op: Op, key: String, base: AppState): Long? {
     suspend fun create(path: String, body: JsonObject) = post<Created>(path, body, key).id
     suspend fun patch(path: String, body: JsonObject) = request(serializer<Unit>(), "PATCH", path, body)
     fun text(name: String, value: String) = buildJsonObject { put(name, JsonPrimitive(value)) }
-    fun label(name: String, color: Tone) = buildJsonObject {
+    fun label(name: String, color: Tone, team: Long? = null) = buildJsonObject {
         put("name", JsonPrimitive(name))
+        team?.let { put("team_id", JsonPrimitive(it)) }
         put("color", json.encodeToJsonElement(serializer<Tone>(), color))
     }
     when (op) {
-        is CreateBoard -> return create("/boards", label(op.name, op.color))
+        is CreateBoard -> return create("/boards", label(op.name, op.color, op.teamId))
         is UpdateBoard -> send<_, Unit>("PATCH", "/boards/${op.id}", op.patch)
         is CreateList -> return create("/boards/${op.boardId}/lists", text("name", op.name))
         is UpdateList -> send<_, Unit>("PATCH", "/lists/${op.id}", op.patch)
@@ -167,6 +169,7 @@ internal suspend fun Api.send(op: Op, key: String, base: AppState): Long? {
         )
         is UpdateCard -> send<_, Unit>("PATCH", "/cards/${op.id}", op.patch)
         is MoveCard -> post<Unit>("/cards/${op.id}/move", place("list_id" to op.listId, "before" to op.before))
+        is WatchCard -> request(serializer<Unit>(), "PUT", "/cards/${op.id}/watch", buildJsonObject { put("on", JsonPrimitive(op.on)) })
         is CreateChecklist -> return create(
             "/cards/${op.cardId}/checklists",
             JsonObject(text("name", op.name) + ("items" to json.parseToJsonElement("[]"))),
@@ -174,12 +177,12 @@ internal suspend fun Api.send(op: Op, key: String, base: AppState): Long? {
         is EditChecklist -> return sendChecklist(op, base)
         is DeleteChecklist -> delete("/checklists/${op.id}")
         is CheckItem -> patch("/items/${op.id}", buildJsonObject { put("done", JsonPrimitive(op.done)) })
-        is CreateComment -> return create("/cards/${op.cardId}/comments", text("body", op.body))
+        is CreateComment -> return create("/cards/${op.cardId}/comments", json.encodeToJsonElement(NewComment(op.body, op.withFiles)).jsonObject)
         is UpdateComment -> patch("/comments/${op.id}", text("body", op.body))
         is DeleteComment -> delete("/comments/${op.id}")
         is UploadFile -> error("Uploads have their own queue")
         is DeleteFile -> delete("/attachments/${op.id}")
-        is CreateLabel -> return create("/labels", label(op.name, op.color))
+        is CreateLabel -> return create("/labels", label(op.name, op.color, op.teamId))
         is UpdateLabel -> send<_, Unit>("PUT", "/labels/${op.id}", json.parseToJsonElement(label(op.name, op.color).toString()).jsonObject)
         is DeleteLabel -> delete("/labels/${op.id}")
         is SetPreferences -> send<_, Unit>("PUT", "/preferences", op.applyTo(base.preferences))
@@ -198,3 +201,6 @@ private suspend fun Api.sendChecklist(op: EditChecklist, base: AppState): Long? 
     val known = old.items.mapTo(HashSet()) { it.id }
     return answer.items.last { it.id !in known }.id
 }
+
+@Serializable
+private data class NewComment(val body: String, val withFiles: Boolean)

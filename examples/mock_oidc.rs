@@ -1,4 +1,5 @@
 //! An identity provider for development and tests. It signs in everybody at once as the account `owner`.
+//! To be another person in a browser, open http://127.0.0.1:9000/as/anna first. All names work.
 //! The key next to this file is public, so never use this program for anything else.
 
 use std::{
@@ -8,14 +9,19 @@ use std::{
 
 use axum::{
     Form, Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderName, header},
     response::Redirect,
     routing::{get, post},
 };
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use openidconnect::{
-    EmptyAdditionalClaims, JsonWebKeyId, Nonce, PrivateSigningKey, StandardClaims, SubjectIdentifier,
-    core::{CoreIdToken, CoreIdTokenClaims, CoreJsonWebKeySet, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
+    EmptyAdditionalClaims, EndUserEmail, EndUserName, EndUserUsername, JsonWebKeyId, Nonce, PrivateSigningKey,
+    StandardClaims, SubjectIdentifier,
+    core::{
+        CoreGenderClaim, CoreIdToken, CoreIdTokenClaims, CoreJsonWebKeySet, CoreJwsSigningAlgorithm,
+        CoreRsaPrivateSigningKey,
+    },
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -38,6 +44,7 @@ pub async fn serve(listener: TcpListener) {
     let router = Router::new()
         .route("/.well-known/openid-configuration", get(configuration))
         .route("/keys", get(keys))
+        .route("/as/{account}", get(choose))
         .route("/auth", get(authorize))
         .route("/token", post(token))
         .with_state(provider);
@@ -61,11 +68,32 @@ async fn keys(State(provider): State<Arc<Provider>>) -> Json<CoreJsonWebKeySet> 
     Json(CoreJsonWebKeySet::new(vec![provider.key.as_verification_key()]))
 }
 
-async fn authorize(State(provider): State<Arc<Provider>>, Query(request): Query<Fields>) -> Redirect {
+async fn choose(Path(account): Path<String>) -> ([(HeaderName, String); 1], String) {
+    ([(header::SET_COOKIE, format!("account={account}; Path=/"))], format!("You are {account} now"))
+}
+
+async fn authorize(
+    State(provider): State<Arc<Provider>>,
+    headers: HeaderMap,
+    Query(mut request): Query<Fields>,
+) -> Redirect {
     let code = BASE64_URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
     let url = format!("{}?code={code}&state={}", request["redirect_uri"], request["state"]);
+    let cookies = headers.get(header::COOKIE).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let chosen = cookies.split("; ").find_map(|cookie| cookie.strip_prefix("account="));
+    request.entry("account".into()).or_insert_with(|| chosen.unwrap_or("owner").to_owned());
     provider.codes.lock().unwrap().insert(code, request);
     Redirect::to(&url)
+}
+
+/// The address of `mallory` is not verified.
+fn claims(account: &str) -> StandardClaims<CoreGenderClaim> {
+    let name = account[..1].to_uppercase() + &account[1..];
+    StandardClaims::new(SubjectIdentifier::new(account.into()))
+        .set_name(Some(EndUserName::new(name).into()))
+        .set_preferred_username(Some(EndUserUsername::new(account.into())))
+        .set_email(Some(EndUserEmail::new(format!("{account}@example.com"))))
+        .set_email_verified(Some(account != "mallory"))
 }
 
 async fn token(State(provider): State<Arc<Provider>>, Form(form): Form<Fields>) -> Json<Value> {
@@ -78,7 +106,7 @@ async fn token(State(provider): State<Arc<Provider>>, Form(form): Form<Fields>) 
         vec![openidconnect::Audience::new(request["client_id"].clone())],
         (now + std::time::Duration::from_secs(300)).into(),
         now.into(),
-        StandardClaims::new(SubjectIdentifier::new("owner".into())),
+        claims(&request["account"]),
         EmptyAdditionalClaims {},
     )
     .set_nonce(Some(Nonce::new(request["nonce"].clone())));

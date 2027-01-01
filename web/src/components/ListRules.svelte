@@ -2,6 +2,7 @@
 <script lang="ts">
   import { Button, Checkbox, Dialog, NumberField, Select, Stack } from "@cofob2/design-system-svelte";
   import { untrack } from "svelte";
+  import { labelsFor } from "../lib/access.svelte";
   import { store } from "../lib/store.svelte";
   import { takes, type List, type Mark, type Takes } from "../lib/types";
 
@@ -45,7 +46,7 @@
       <Select
         label="Add a label to it"
         bind:value={label}
-        options={[{ value: "0", label: "No label" }, ...store.labels.map(({ id, name }) => ({ value: String(id), label: name }))]}
+        options={[{ value: "0", label: "No label" }, ...labelsFor(list.board_id).map(({ id, name }) => ({ value: String(id), label: name }))]}
       />
       <Checkbox
         label="Move done cards here"

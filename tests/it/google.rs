@@ -635,3 +635,70 @@ async fn a_calendar_can_leave_the_board() {
     connected.service.request(Method::DELETE, "/api/google").send().await.unwrap();
     connected.patch(card, json!({ "title": "Mine" })).await;
 }
+
+#[tokio::test]
+async fn each_person_has_an_own_account() {
+    let (mut service, google) = Service::start_with_google().await;
+    let team = service.team("Band").await;
+    let (_, list) = service.team_board(team).await;
+    let anna = service.join("anna", json!({ "team_id": team })).await;
+    let (anna_id, cookie) = (anna.id().await, anna.cookie);
+    let owner = std::mem::replace(&mut service.cookie, cookie);
+    connect(&service).await;
+    let mut connected = Connected { service, google };
+    connected.sync().await;
+    // Anna changes cards as the owner does, so the helper works for both.
+    let as_owner = |connected: &mut Connected| std::mem::replace(&mut connected.service.cookie, owner.clone());
+
+    connected.card("Own", "2027-03-01").await;
+    let anna = as_owner(&mut connected);
+    assert_eq!(connected.service.get("/api/google").await["connected"], false);
+    connected.card("Of the owner", "2027-03-01").await;
+    let new = |title: &str, people: Value| json!({ "list_id": list, "title": title, "due": "2027-03-02", "assignee_ids": people });
+    connected.service.post("/api/cards", new("For nobody", json!([]))).await;
+    let card = connected.service.post("/api/cards", new("For Anna", json!([anna_id]))).await["id"].as_i64().unwrap();
+    connected.service.cookie = anna.clone();
+    connected.sync().await;
+    let titles = |connected: &Connected| {
+        let mut titles: Vec<_> =
+            connected.tasks().iter().map(|task| task["title"].as_str().unwrap().to_owned()).collect();
+        titles.sort();
+        titles
+    };
+    assert_eq!(titles(&connected), ["For Anna", "Own"]);
+
+    // One person cannot archive a card of the team by accident, so the task comes back.
+    let task = connected.tasks().into_iter().find(|task| task["title"] == "For Anna").unwrap();
+    connected.put_task(&task["id"], json!({ "deleted": true }));
+    connected.sync().await;
+    assert_eq!(connected.read(card).await["archived"], false);
+    assert_eq!(titles(&connected), ["For Anna", "Own"]);
+    let task = connected.tasks().into_iter().find(|task| task["title"] == "For Anna").unwrap();
+    connected.put_task(&task["id"], json!({ "status": "completed" }));
+    connected.sync().await;
+    let read = connected.read(card).await;
+    assert_eq!((&read["done"], &read["history"][0]["actor"]), (&json!(true), &json!("google")));
+    assert_eq!(read["history"][0]["author"]["handle"], "anna");
+
+    // A person who only reads the board cannot change the card in Google either.
+    let board = read["board_id"].as_i64().unwrap();
+    as_owner(&mut connected);
+    connected.patch(card, json!({ "done": false })).await;
+    let role = connected.service.request(Method::PUT, &format!("/api/boards/{board}/members/{anna_id}"));
+    assert!(role.json(&json!({ "role": "viewer" })).send().await.unwrap().status().is_success());
+    connected.service.cookie = anna;
+    connected.sync().await;
+    let task = connected.tasks().into_iter().find(|task| task["title"] == "For Anna").unwrap();
+    assert_eq!(task["status"], "needsAction");
+    connected.put_task(&task["id"], json!({ "title": "Changed" }));
+    connected.sync().await;
+    assert_eq!(connected.read(card).await["title"], "For Anna");
+    assert_eq!(titles(&connected), ["For Anna", "Own"]);
+
+    // Without the card, its task goes away.
+    as_owner(&mut connected);
+    connected.patch(card, json!({ "assignee_ids": [] })).await;
+    connected.service.cookie = connected.service.join("zoe", json!({})).await.cookie;
+    let synced = connected.service.post("/api/google/sync", json!({})).await;
+    assert_eq!(synced["synced"], false, "Zoe has no account");
+}

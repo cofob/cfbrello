@@ -143,13 +143,13 @@ async fn events_tell_about_changes() {
 
     // After a break, the browser gets the changes that it missed.
     let next = service.card("Next").await;
-    let request = service.request(Method::GET, "/api/events").header("last-event-id", "1");
+    let request = service.request(Method::GET, "/api/events").header("last-event-id", "2");
     let mut stream = request.send().await.unwrap().bytes_stream();
     let mut text = String::new();
     while !text.contains("]}") {
         text += std::str::from_utf8(&stream.next().await.unwrap().unwrap()).unwrap();
     }
-    assert!(text.contains("id: 2") && text.contains(&format!("[{next}]")), "{text}");
+    assert!(text.contains("id: 3") && text.contains(&format!("[{next}]")), "{text}");
 }
 
 #[tokio::test]
@@ -232,13 +232,14 @@ async fn preferences_are_saved() {
 #[tokio::test]
 async fn changes_at_the_same_time_are_all_stored() {
     let service = Service::start().await;
+    let before = service.get("/api/me").await["revision"].as_i64().unwrap();
     let titles: Vec<String> = (0..6).map(|index| index.to_string()).collect();
     futures_util::future::join_all(titles.iter().map(|title| service.card(title))).await;
     let inbox = service.get("/api/inbox").await;
     let mut stored: Vec<_> = inbox["cards"].as_array().unwrap().iter().map(|card| card["title"].clone()).collect();
     stored.sort_by_key(|title| title.to_string());
     assert_eq!(json!(stored), json!(titles));
-    assert_eq!(service.get("/api/me").await["revision"], 6);
+    assert_eq!(service.get("/api/me").await["revision"], before + 6);
 }
 
 #[tokio::test]

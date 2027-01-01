@@ -1,6 +1,7 @@
 <!-- The connection to Google Calendar and Google Tasks. Without a client in the configuration, it shows nothing. -->
 <script lang="ts">
   import { Alert, Button, Checkbox, Heading, Inline, Section, Select, Stack, Text, useConfirm } from "@cofob2/design-system-svelte";
+  import { atLeast, labelsFor, teamOfBoard } from "../lib/access.svelte";
   import { api, ApiError } from "../lib/api";
   import { timeText } from "../lib/dates";
   import { store } from "../lib/store.svelte";
@@ -78,7 +79,7 @@
   <Section>
     <Stack gap="sm">
       <Heading level={2} size="md">Google Calendar and Tasks</Heading>
-      <Text>Cards with a time go to the calendar "cfbrello", and cards with only a date go to your tasks. New tasks come into the Inbox. Events of other calendars can be cards on a board.</Text>
+      <Text>Cards with a time go to the calendar "cfbrello", and cards with only a date go to your tasks. Cards of teams go there if you work on them. New tasks come into the Inbox. Events of other calendars can be cards on a board.</Text>
       {#if status.error}<Alert tone="danger" title="Google has a problem">{status.error}</Alert>{/if}
       {#if status.connected}
         {#if status.calendars.length > 0}
@@ -92,15 +93,15 @@
                 size="sm"
                 aria-label={`Board for ${calendar.name}`}
                 disabled={syncing}
-                bind:value={() => String(calendar.board_id ?? 0), (board) => void choose(calendar, Number(board), calendar.label_id ?? 0)}
-                options={[{ value: "0", label: "No board" }, ...store.boards.map(({ id, name }) => ({ value: String(id), label: name }))]}
+                bind:value={() => String(calendar.board_id ?? 0), (board) => void choose(calendar, Number(board), teamOfBoard(Number(board)) === teamOfBoard(calendar.board_id) ? (calendar.label_id ?? 0) : 0)}
+                options={[{ value: "0", label: "No board" }, ...store.boards.filter(({ role }) => atLeast(role, "editor")).map(({ id, name }) => ({ value: String(id), label: name }))]}
               />
               <Select
                 size="sm"
                 aria-label={`Label for ${calendar.name}`}
                 disabled={syncing || calendar.board_id === null}
                 bind:value={() => String(calendar.label_id ?? 0), (label) => void choose(calendar, calendar.board_id ?? 0, Number(label))}
-                options={[{ value: "0", label: "No label" }, ...store.labels.map(({ id, name }) => ({ value: String(id), label: name }))]}
+                options={[{ value: "0", label: "No label" }, ...labelsFor(calendar.board_id).map(({ id, name }) => ({ value: String(id), label: name }))]}
               />
             {/each}
           </div>

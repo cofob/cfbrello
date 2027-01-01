@@ -1,3 +1,4 @@
+import { can } from "./access.svelte";
 import type { DragHandler } from "./drag";
 import { firstAfter } from "./drag";
 import { placeBefore, placeCard, store } from "./store.svelte";
@@ -26,10 +27,18 @@ export function preview(lists: ListWithCards[]): ListWithCards[] {
   return lists;
 }
 
+/** Viewers do not move cards. */
+function isEditable(listId: number): boolean {
+  const list = store.lists.find(({ id }) => id === listId);
+  return list !== undefined && can(list.board_id, "editor");
+}
+
 export const boardDrag: DragHandler = {
   pick(target) {
     if (target.closest("button, input, textarea, select, [contenteditable], .cf-menu")) return null;
-    return target.closest<HTMLElement>("[data-item^=card]") ?? target.closest("[data-handle]")?.closest<HTMLElement>("[data-item^=list]") ?? null;
+    const card = target.closest<HTMLElement>("[data-item^=card]");
+    if (card && !isEditable(Number(card.closest<HTMLElement>("[data-list]")?.dataset.list))) return null;
+    return card ?? target.closest("[data-handle]")?.closest<HTMLElement>("[data-item^=list]") ?? null;
   },
   start(element) {
     const [kind, id] = element.dataset.item!.split("-") as ["card" | "list", string];
@@ -65,6 +74,7 @@ export const boardDrag: DragHandler = {
     const others = [...cards.querySelectorAll<HTMLElement>("[data-item^=card]")].filter((card) => idOf(card) !== drag.id);
     const before = idOf(firstAfter(cards, others, y, "y"));
     const listId = Number(column.dataset.list);
+    if (!isEditable(listId)) return;
     if (listId !== drag.listId || before !== drag.before) {
       moved = true;
       state.drag = { ...drag, listId, before };

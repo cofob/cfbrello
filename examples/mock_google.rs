@@ -42,6 +42,10 @@ pub struct Data {
     pub lose_next_answer: bool,
     /// The events of this calendar are not available.
     pub broken_calendar: Option<String>,
+    /// Messages that Firebase got.
+    pub pushes: Vec<Value>,
+    /// Firebase refuses the next messages with this status and code.
+    pub push_error: Option<(u16, &'static str)>,
     clock: u64,
 }
 
@@ -125,9 +129,47 @@ impl Google {
             .route("/calendar/calendars/{calendar}/events/{id}", any(change_event))
             .route("/tasks/lists/@default/tasks", get(list_tasks).post(create_task))
             .route("/tasks/lists/@default/tasks/{id}", any(change_task))
+            .route("/fcm/token", post(push_token))
+            .route("/fcm/v1/projects/{project}/messages:send", post(push))
             .with_state(self);
         axum::serve(listener, router).await.unwrap();
     }
+}
+
+/// Checks the signature of the service account, which has the key of the mock identity provider.
+async fn push_token(Form(form): Form<Fields>) -> Json<Value> {
+    use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+    use rsa::{PrivateKey, pkcs1::DecodeRsaPrivateKey, pkcs1v15, sha2::Sha256, signature::Verifier};
+    assert_eq!(form["grant_type"], "urn:ietf:params:oauth:grant-type:jwt-bearer");
+    let (content, signature) = form["assertion"].rsplit_once('.').unwrap();
+    let key = PrivateKey::from_pkcs1_pem(include_str!("mock_oidc.pem")).unwrap();
+    let signature = BASE64_URL_SAFE_NO_PAD.decode(signature).unwrap();
+    let signature = pkcs1v15::Signature::try_from(signature.as_slice()).unwrap();
+    pkcs1v15::VerifyingKey::<Sha256>::new(key.to_public_key()).verify(content.as_bytes(), &signature).unwrap();
+    let claims = BASE64_URL_SAFE_NO_PAD.decode(content.split_once('.').unwrap().1).unwrap();
+    let claims: Value = serde_json::from_slice(&claims).unwrap();
+    assert_eq!(claims["iss"], "push@example.com");
+    assert_eq!(claims["scope"], "https://www.googleapis.com/auth/firebase.messaging");
+    assert!(claims["aud"].as_str().unwrap().ends_with("/fcm/token"));
+    assert_eq!(claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap(), 3600);
+    Json(json!({ "access_token": "access", "token_type": "Bearer", "expires_in": 3599 }))
+}
+
+async fn push(
+    State(google): State<Google>,
+    headers: HeaderMap,
+    Path(project): Path<String>,
+    Json(body): Json<Value>,
+) -> Answer {
+    check(&headers)?;
+    assert_eq!(project, "board-push");
+    let mut data = google.data();
+    if let Some((status, code)) = data.push_error {
+        let error = json!({ "error": { "code": status, "message": "no", "details": [{ "errorCode": code }] } });
+        return Err((StatusCode::from_u16(status).unwrap(), Json(error)));
+    }
+    data.pushes.push(body["message"].clone());
+    Ok(Json(json!({ "name": "projects/board-push/messages/1" })))
 }
 
 fn refuse<T>(status: u16, message: &str) -> Result<T, (StatusCode, Json<Value>)> {

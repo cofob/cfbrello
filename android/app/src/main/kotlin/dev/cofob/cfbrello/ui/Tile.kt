@@ -53,12 +53,13 @@ import dev.cofob.cfbrello.DueState
 import dev.cofob.cfbrello.R
 import dev.cofob.cfbrello.data.Card
 import dev.cofob.cfbrello.data.CardPatch
+import dev.cofob.cfbrello.data.Role as BoardRole
 import dev.cofob.design.CfTypography
 import dev.cofob.design.CofobTheme
 
 /** The circle that marks a card as done. Its target is larger than the circle. */
 @Composable
-fun DoneButton(done: Boolean, onChange: (Boolean) -> Unit, label: String, modifier: Modifier = Modifier) {
+fun DoneButton(done: Boolean, onChange: (Boolean) -> Unit, label: String, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val colors = CofobTheme.colors
     val motion = CofobTheme.motion
     val haptic = LocalHapticFeedback.current
@@ -73,7 +74,7 @@ fun DoneButton(done: Boolean, onChange: (Boolean) -> Unit, label: String, modifi
             .size(18.dp)
             .wrapContentSize(unbounded = true)
             .size(40.dp)
-            .toggleable(done, interactionSource, null, role = Role.Checkbox) {
+            .toggleable(done, interactionSource, null, enabled, Role.Checkbox) {
                 haptic.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
                 onChange(it)
             }
@@ -164,7 +165,7 @@ fun CardTile(card: Card, modifier: Modifier = Modifier) {
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
-            DoneButton(card.done, { model.update(card, CardPatch(done = it)) }, "Done: ${card.title}", Modifier.padding(top = 2.dp))
+            DoneButton(card.done, { model.update(card, CardPatch(done = it)) }, "Done: ${card.title}", Modifier.padding(top = 2.dp), LocalState.current.let { it.can(it.boardOf(card), BoardRole.Editor) })
             DoneText(card.title, card.done, Modifier.weight(1f))
             // Without a connection, a new card has a temporary ID, which is negative.
             if (card.id > 0) Text("#${card.id}", color = CofobTheme.colors.textMuted, style = CfTypography.textXs)
@@ -178,7 +179,8 @@ private fun CardFacts(card: Card) {
     val metrics = CofobTheme.metrics
     val due = Due.parse(card.due)
     val items = card.checklists.flatMap { it.items }
-    if (due == null && card.description.isEmpty() && items.isEmpty() && card.discussion.isEmpty() && card.files.isEmpty()) return
+    val files = card.files.count { it.commentId == null }
+    if (due == null && card.description.isEmpty() && items.isEmpty() && card.discussion.isEmpty() && files == 0 && card.assignees.isEmpty()) return
     FlowRow(horizontalArrangement = Arrangement.spacedBy(metrics.space3), verticalArrangement = Arrangement.spacedBy(metrics.space1)) {
         if (due != null) DueBadge(card)
         if (card.description.isNotEmpty()) Fact(R.drawable.ic_text_align_start, null, modifier = Modifier.semantics { contentDescription = "Has a description" })
@@ -194,8 +196,9 @@ private fun CardFacts(card: Card) {
         if (card.discussion.isNotEmpty()) {
             Fact(R.drawable.ic_message_square, "${card.discussion.size}", modifier = Modifier.semantics { contentDescription = "Comments" })
         }
-        if (card.files.isNotEmpty()) {
-            Fact(R.drawable.ic_paperclip, "${card.files.size}", modifier = Modifier.semantics { contentDescription = "Attachments" })
+        if (files > 0) {
+            Fact(R.drawable.ic_paperclip, "$files", modifier = Modifier.semantics { contentDescription = "Attachments" })
         }
+        if (card.assignees.isNotEmpty()) People(card.assignees)
     }
 }

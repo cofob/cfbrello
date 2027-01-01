@@ -34,7 +34,7 @@
   }
 </script>
 
-{#if card.event_url != null}
+{#if card.from_event}
   {#if card.event_url}
     <a class="picker" href={card.event_url} target="_blank" rel="noreferrer" title="Open in Google Calendar"><DueBadge {card} /></a>
   {:else}

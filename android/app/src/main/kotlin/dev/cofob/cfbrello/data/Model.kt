@@ -53,6 +53,54 @@ enum class Mark {
     @SerialName("open") Open,
 }
 
+/** What a person can do on a board. Each role includes the ones before it. */
+@Serializable
+enum class Role(val label: String) {
+    @SerialName("viewer") Viewer("Viewer"),
+    @SerialName("commenter") Commenter("Commenter"),
+    @SerialName("editor") Editor("Editor"),
+    @SerialName("admin") Admin("Administrator"),
+}
+
+/** @property handle the name for mentions, without the `@`. */
+@Serializable
+data class Person(val id: Long, val name: String, val handle: String = "")
+
+/** The person who is signed in. */
+@Serializable
+data class User(
+    val id: Long,
+    val name: String,
+    val handle: String = "",
+    val email: String? = null,
+    /** Administrators of the site decide who can use it. */
+    val admin: Boolean = false,
+    val timeZone: String? = null,
+) {
+    val person get() = Person(id, name, handle)
+}
+
+@Serializable
+data class Member(val id: Long, val name: String, val handle: String = "", val admin: Boolean = false) {
+    val person get() = Person(id, name, handle)
+}
+
+@Serializable
+data class Team(
+    val id: Long,
+    val name: String,
+    val color: Tone = Tone.Blue,
+    val timeZone: String? = null,
+    val weekStart: Int? = null,
+    /** This person can change the team. */
+    val admin: Boolean = false,
+    val members: List<Member> = emptyList(),
+)
+
+/** The people who see a board of a team. */
+@Serializable
+data class BoardPeople(val boardId: Long, val userIds: List<Long>)
+
 @Serializable
 data class Board(
     val id: Long,
@@ -64,6 +112,12 @@ data class Board(
     val style: Look = Look.Soft,
     val imageId: Long? = null,
     val dim: Int = 0,
+    /** Null for a board of one person. */
+    val teamId: Long? = null,
+    val team: String? = null,
+    /** Older servers have only one person, who can do everything. */
+    val role: Role = Role.Admin,
+    val public: Boolean = false,
 )
 
 /** The order in which a list shows its cards. */
@@ -102,7 +156,7 @@ data class CardList(
 )
 
 @Serializable
-data class Label(val id: Long, val name: String, val color: Tone)
+data class Label(val id: Long, val name: String, val color: Tone, val teamId: Long? = null)
 
 @Serializable
 data class Card(
@@ -134,7 +188,16 @@ data class Card(
     /** The event in Google Calendar that decides about the title and the dates. */
     val eventUrl: String? = null,
     val repeats: Boolean = false,
-)
+    /** An event from the calendar of any person decides about the title and the dates. */
+    val fromEvent: Boolean = false,
+    val assignees: List<Person> = emptyList(),
+    /** This person gets a notification about each new comment. */
+    val watching: Boolean = false,
+    /** Only the answer for one card has it. */
+    val role: Role? = null,
+) {
+    val isLocked get() = fromEvent || eventUrl != null
+}
 
 @Serializable
 data class Checklist(val id: Long, val name: String, val items: List<ChecklistItem> = emptyList())
@@ -150,6 +213,8 @@ data class Attachment(
     val mime: String,
     val size: Long,
     val createdAt: String = "",
+    /** The comment with this file. Null for a file of the card itself. */
+    val commentId: Long? = null,
 ) {
     val isPicture get() = mime in PICTURES
 }
@@ -163,6 +228,8 @@ data class Comment(
     val actor: String = "ui",
     val createdAt: String,
     val editedAt: String? = null,
+    /** The person, also if an agent wrote it. */
+    val author: Person? = null,
 )
 
 @Serializable
@@ -172,6 +239,7 @@ data class Activity(
     val kind: String,
     val data: Map<String, String?> = emptyMap(),
     val createdAt: String,
+    val author: Person? = null,
 )
 
 @Serializable
@@ -220,7 +288,115 @@ data class SyncAnswer(
     val lists: List<CardList>,
     val labels: List<Label>,
     val cards: List<Card>,
+    /** Null on a server from the time of one person. */
+    val user: User? = null,
+    val teams: List<Team> = emptyList(),
+    val people: List<Person> = emptyList(),
+    val members: List<BoardPeople> = emptyList(),
+    val unread: Long = 0,
+    val mail: Boolean = false,
+    val publicBoards: Boolean = true,
 )
+
+@Serializable
+data class BoardMember(
+    val id: Long,
+    val name: String,
+    val handle: String = "",
+    val role: Role,
+    /** The role comes from the team and not from the board. */
+    val fromTeam: Boolean = false,
+    val guest: Boolean = false,
+) {
+    val person get() = Person(id, name, handle)
+}
+
+/** @property key the secret part of the address. Empty if the board is public, but this person cannot change it. */
+@Serializable
+data class PublicAccess(
+    val key: String? = null,
+    val files: Boolean = true,
+    val comments: Boolean = false,
+    val people: Boolean = false,
+    val history: Boolean = false,
+)
+
+/** @property teamRole null is no access for members of the team without their own role. */
+@Serializable
+data class Access(val teamRole: Role? = null, val members: List<BoardMember> = emptyList(), val public: PublicAccess = PublicAccess())
+
+/** @property url only the answer to a new invitation has it. */
+@Serializable
+data class Invitation(
+    val id: Long,
+    val by: String = "",
+    val email: String? = null,
+    val role: Role = Role.Editor,
+    val expiresAt: Long = 0,
+    val url: String = "",
+    val mailed: Boolean = false,
+)
+
+/** A person for the administrators of the site. */
+@Serializable
+data class Account(
+    val id: Long,
+    val name: String,
+    val handle: String = "",
+    val email: String? = null,
+    val admin: Boolean = false,
+    val disabled: Boolean = false,
+    /** The owner of the site. Nobody can take the access away. */
+    val fixed: Boolean = false,
+) {
+    val person get() = Person(id, name, handle)
+}
+
+@Serializable
+data class SiteSettings(val onlyAdminsInvite: Boolean = false, val publicBoards: Boolean = true)
+
+/** Which notifications also come as a mail. */
+@Serializable
+data class MailChoice(
+    val assigned: Boolean = true,
+    val mentioned: Boolean = true,
+    val commented: Boolean = true,
+    val due: Boolean = true,
+    val added: Boolean = true,
+)
+
+@Serializable
+enum class Notice {
+    @SerialName("assigned") Assigned,
+    @SerialName("mentioned") Mentioned,
+    @SerialName("commented") Commented,
+    @SerialName("due") Due,
+    @SerialName("added") Added,
+}
+
+@Serializable
+data class Notification(
+    val id: Long,
+    val kind: Notice,
+    val actor: String,
+    val author: Person? = null,
+    val cardId: Long? = null,
+    val card: String? = null,
+    val boardId: Long? = null,
+    val board: String? = null,
+    val teamId: Long? = null,
+    val team: String? = null,
+    val text: String? = null,
+    val due: String? = null,
+    val createdAt: String,
+    val read: Boolean = false,
+)
+
+@Serializable
+data class Notifications(val notifications: List<Notification> = emptyList(), val unread: Long = 0, val more: Boolean = false)
+
+@Serializable
+data class Teams(val teams: List<Team> = emptyList(), val lost: List<Team> = emptyList())
 
 @Serializable
 data class Archive(val boards: List<Board> = emptyList(), val lists: List<CardList> = emptyList(), val cards: List<Card> = emptyList())

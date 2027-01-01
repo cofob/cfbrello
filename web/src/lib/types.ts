@@ -22,7 +22,110 @@ export interface Image {
   name: string;
   size: number;
 }
+/** Each role can do what the ones before it can. */
+export const roles = { viewer: "Viewer", commenter: "Commenter", editor: "Editor", admin: "Administrator" };
+export type Role = keyof typeof roles;
+export interface Person {
+  id: number;
+  name: string;
+  /** The name for mentions. */
+  handle: string;
+}
+export interface User extends Person {
+  email: string | null;
+  admin: boolean;
+  time_zone: string | null;
+}
+export interface Account extends User {
+  disabled: boolean;
+  created_at: string;
+  /** The owner of the site. Nobody can take the access away. */
+  fixed: boolean;
+}
+export interface Member extends Person {
+  admin: boolean;
+}
+export interface Team {
+  id: number;
+  name: string;
+  color: Color;
+  time_zone: string | null;
+  week_start: number | null;
+  /** This person can change the team. */
+  admin: boolean;
+  members: Member[];
+}
+export interface BoardMember extends Person {
+  role: Role;
+  from_team: boolean;
+  guest: boolean;
+}
+export interface PublicAccess {
+  /** The secret part of the address. Empty if the board is public, but this person cannot change it. */
+  key: string | null;
+  files: boolean;
+  comments: boolean;
+  people: boolean;
+  history: boolean;
+}
+export interface Access {
+  /** Null is no access for members of the team without their own role. */
+  team_role: Role | null;
+  members: BoardMember[];
+  public: PublicAccess;
+}
+export interface Invitation {
+  id: number;
+  by: string;
+  email: string | null;
+  team: string | null;
+  board: string | null;
+  role: Role;
+  /** Unix seconds. */
+  expires_at: number;
+}
+export interface Invited extends Invitation {
+  url: string;
+  mailed: boolean;
+}
+export interface SiteSettings {
+  only_admins_invite: boolean;
+  public_boards: boolean;
+}
+export interface MailChoice {
+  assigned: boolean;
+  mentioned: boolean;
+  commented: boolean;
+  due: boolean;
+  added: boolean;
+}
+export interface Notification {
+  id: number;
+  kind: keyof MailChoice;
+  actor: string;
+  author: Person | null;
+  card_id: number | null;
+  card: string | null;
+  board_id: number | null;
+  board: string | null;
+  team_id: number | null;
+  team: string | null;
+  text: string | null;
+  due: string | null;
+  created_at: string;
+  read: boolean;
+}
+export interface Notifications {
+  notifications: Notification[];
+  unread: number;
+  more: boolean;
+}
 export interface Me {
+  user: User;
+  unread: number;
+  /** The server can send mails. */
+  mail: boolean;
+  public_boards: boolean;
   mcp_url: string;
   max_upload: number;
   revision: number;
@@ -39,6 +142,11 @@ export interface Board {
   style: Style;
   image_id: number | null;
   dim: number;
+  /** Null for a board of one person. */
+  team_id: number | null;
+  team: string | null;
+  role: Role;
+  public: boolean;
 }
 export interface List {
   id: number;
@@ -65,6 +173,8 @@ export interface Label {
   id: number;
   name: string;
   color: Color;
+  /** Null for the own labels of a person. */
+  team_id: number | null;
 }
 export interface Card {
   id: number;
@@ -84,7 +194,10 @@ export interface Card {
   /** When it, its list, or its board went to the archive. */
   archived_at?: string;
   cover: number | null;
-  /** The event in Google Calendar that decides about the title and the dates. */
+  assignees: Person[];
+  /** An event in Google Calendar decides about the title and the dates. */
+  from_event: boolean;
+  /** The address of this event, if it is in the calendar of this person. */
   event_url: string | null;
   repeats: boolean;
 }
@@ -119,6 +232,8 @@ export interface Checklist {
 export interface Attachment {
   id: number;
   card_id: number;
+  /** The comment with this file. Null for a file of the card itself. */
+  comment_id: number | null;
   name: string;
   mime: string;
   size: number;
@@ -128,12 +243,14 @@ export interface Comment {
   id: number;
   body: string;
   actor: string;
+  author: Person | null;
   created_at: string;
   edited_at: string | null;
 }
 export interface Activity {
   id: number;
   actor: string;
+  author: Person | null;
   kind: string;
   data: Record<string, string | null>;
   created_at: string;
@@ -147,6 +264,8 @@ export interface CardDetails extends LocatedCard {
   discussion: Comment[];
   mentioned_in: LocatedCard[];
   history: Activity[];
+  watching: boolean;
+  role: Role;
 }
 export interface CardPatch {
   title?: string;
@@ -156,6 +275,7 @@ export interface CardPatch {
   done?: boolean;
   archived?: boolean;
   label_ids?: number[];
+  assignee_ids?: number[];
   cover?: number;
 }
 export interface BoardPatch {
@@ -210,4 +330,31 @@ export interface Consent {
   loopback: boolean;
   write: boolean;
   app: boolean;
+}
+
+/** What everybody on the internet sees of a board. */
+export interface PublicFile {
+  id: number;
+  comment_id: number | null;
+  name: string;
+  mime: string;
+  size: number;
+}
+export interface PublicCard extends Pick<Card, "id" | "title" | "start" | "due" | "done" | "has_description" | "checklist_done" | "checklist_total" | "comments" | "attachments"> {
+  labels: Pick<Label, "id" | "name" | "color">[];
+  /** Names. */
+  assignees: string[];
+  cover: PublicFile | null;
+}
+export interface PublicBoard extends Pick<Board, "name" | "color" | "style" | "dim"> {
+  image: boolean;
+  lists: { id: number; name: string; color: Color; cards: PublicCard[] }[];
+}
+export interface PublicDetails extends PublicCard {
+  list: string;
+  description: string;
+  checklists: { id: number; name: string; items: { text: string; done: boolean }[] }[];
+  files: PublicFile[];
+  discussion: { id: number; body: string; author: string | null; created_at: string }[];
+  history: { id: number; kind: string; data: Record<string, string | null>; author: string | null; created_at: string }[];
 }

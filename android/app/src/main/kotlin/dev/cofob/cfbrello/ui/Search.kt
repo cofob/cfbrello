@@ -142,7 +142,7 @@ fun QuickAdd(draft: Draft) {
             )
             if (draft.description.isNotEmpty()) CfTextarea(description, Modifier.fillMaxWidth(), label = "Description", rows = 4)
             CfSelect(
-                state.lists.map { item -> CfOption(item.id, listOfNotNull(item.boardId?.let(state::board)?.name, item.name).joinToString(" / ")) },
+                state.lists.filter(state::canEdit).map { item -> CfOption(item.id, listOfNotNull(item.boardId?.let(state::board)?.name, item.name).joinToString(" / ")) },
                 list,
                 { list = it },
                 Modifier.fillMaxWidth(),

@@ -12,11 +12,11 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 
 use crate::{
-    app::{App, OWNER, RequestKey, is_picture},
+    app::{App, RequestKey, is_picture},
     db::sql,
     error::{Error, Result},
     secret,
-    store::{Actor, Attachment, Image},
+    store::{Actor, Attachment, FilePlace, Image, Viewer},
 };
 
 const TICKET_SECONDS: i64 = 10 * 60;
@@ -36,21 +36,37 @@ fn mime(headers: &HeaderMap) -> Option<&str> {
 
 pub async fn upload(
     State(app): State<App>,
+    actor: Actor,
     Path(card): Path<i64>,
     Query(query): Query<UploadQuery>,
     key: RequestKey,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Attachment>> {
-    Ok(Json(app.attach(OWNER, &key, card, &query.name, mime(&headers), content(body)).await?))
+    let place = FilePlace::Card(card);
+    Ok(Json(app.attach(&actor, &key, place, &query.name, mime(&headers), content(body)).await?))
+}
+
+pub async fn upload_to_comment(
+    State(app): State<App>,
+    actor: Actor,
+    Path(comment): Path<i64>,
+    Query(query): Query<UploadQuery>,
+    key: RequestKey,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Attachment>> {
+    let place = FilePlace::Comment(comment);
+    Ok(Json(app.attach(&actor, &key, place, &query.name, mime(&headers), content(body)).await?))
 }
 
 pub async fn download(
     State(app): State<App>,
+    actor: Actor,
     Path((id, _name)): Path<(i64, String)>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let attachment = app.store().attachment(id).await?;
+    let attachment = app.store(&actor).attachment(id).await?;
     send(&app, attachment.into(), &headers).await
 }
 
@@ -60,11 +76,17 @@ fn is_safe_inline(mime: &str) -> bool {
 }
 
 /// What a download needs to know about a file.
-struct Stored {
+pub struct Stored {
     name: String,
     mime: String,
     size: i64,
     blob_key: String,
+}
+
+impl From<Image> for Stored {
+    fn from(Image { name, mime, size, blob_key, .. }: Image) -> Self {
+        Self { name, mime, size, blob_key }
+    }
 }
 
 impl From<Attachment> for Stored {
@@ -73,16 +95,26 @@ impl From<Attachment> for Stored {
     }
 }
 
-pub async fn upload_image(State(app): State<App>, Query(query): Query<UploadQuery>, body: Body) -> Result<Json<Image>> {
-    Ok(Json(app.add_image(&query.name, content(body)).await?))
+pub async fn upload_image(
+    State(app): State<App>,
+    actor: Actor,
+    Query(query): Query<UploadQuery>,
+    body: Body,
+) -> Result<Json<Image>> {
+    Ok(Json(app.add_image(&actor, &query.name, content(body)).await?))
 }
 
-pub async fn download_image(State(app): State<App>, Path(id): Path<i64>, headers: HeaderMap) -> Result<Response> {
-    let Image { name, mime, size, blob_key, .. } = app.store().image(id).await?;
-    send(&app, Stored { name, mime, size, blob_key }, &headers).await
+pub async fn download_image(
+    State(app): State<App>,
+    actor: Actor,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let image = app.store(&actor).image(id).await?;
+    send(&app, image.into(), &headers).await
 }
 
-async fn send(app: &App, file: Stored, headers: &HeaderMap) -> Result<Response> {
+pub async fn send(app: &App, file: Stored, headers: &HeaderMap) -> Result<Response> {
     let size = file.size as u64;
     let range = headers.get(header::RANGE).and_then(|range| parse_range(range.to_str().ok()?, size));
     if range.as_ref().is_some_and(|range| range.is_empty()) {
@@ -128,31 +160,55 @@ fn parse_range(value: &str, size: u64) -> Option<std::ops::Range<u64>> {
     }
 }
 
-/// A link that uploads one file to a card. It works one time and without a session.
-pub async fn upload_link(app: &App, actor: &Actor, card: i64, name: Option<String>) -> Result<String> {
-    app.store().located_card(card).await?;
-    link(app, actor, Some(card), None, name).await
+/// A link that uploads one file to a card or to a comment. It works one time and without a session.
+pub async fn upload_link(app: &App, actor: &Actor, place: FilePlace, name: Option<String>) -> Result<String> {
+    let (card, comment) = app.store(actor).check_place(place).await?;
+    link(app, actor, Some(card), comment, None, name).await
 }
 
 /// A link that downloads an attachment without a session.
 pub async fn download_link(app: &App, actor: &Actor, attachment: i64) -> Result<String> {
-    link(app, actor, None, Some(attachment), None).await
+    link(app, actor, None, None, Some(attachment), None).await
 }
 
 async fn link(
     app: &App,
-    actor: &Actor,
+    by: &Actor,
     card: Option<i64>,
+    comment: Option<i64>,
     attachment: Option<i64>,
     name: Option<String>,
 ) -> Result<String> {
     let token = secret::random();
-    let insert = "INSERT INTO ticket (hash, card_id, attachment_id, name, actor, grant_id, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, unixepoch() + ?)";
-    let Actor { name: actor, grant } = actor;
-    let insert = sql!(insert, secret::hash(&token), card, attachment, name, &**actor, grant, TICKET_SECONDS);
+    let insert =
+        "INSERT INTO ticket (hash, card_id, comment_id, attachment_id, name, actor, user_id, grant_id, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch() + ?)";
+    let Actor { name: actor, grant, .. } = by;
+    let insert =
+        sql!(insert, secret::hash(&token), card, comment, attachment, name, &**actor, by.id(), grant, TICKET_SECONDS);
     app.db.run(insert).await?;
     Ok(format!("{}/t/{token}", app.config.origin()))
+}
+
+/// What a link is for. The person who made it must still have access.
+#[derive(Deserialize)]
+struct Ticket {
+    card_id: Option<i64>,
+    comment_id: Option<i64>,
+    attachment_id: Option<i64>,
+    name: Option<String>,
+    actor: String,
+    user_id: i64,
+    grant_id: Option<i64>,
+}
+
+const TICKET: &str = "card_id, comment_id, attachment_id, name, actor, user_id, grant_id";
+const VALID: &str = "expires_at > unixepoch() AND user_id IN (SELECT id FROM user WHERE disabled_at IS NULL)";
+
+impl Ticket {
+    fn actor(&self) -> Actor {
+        Actor { name: self.actor.as_str().into(), viewer: Viewer::User(self.user_id), grant: self.grant_id }
+    }
 }
 
 pub async fn ticket_download(
@@ -160,9 +216,10 @@ pub async fn ticket_download(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let query = "SELECT a.* FROM ticket JOIN attachment a ON a.id = attachment_id
-        WHERE hash = ? AND expires_at > unixepoch()";
-    let attachment: Attachment = app.db.one(sql!(query, secret::hash(&token))).await?;
+    let query = format!("SELECT {TICKET} FROM ticket WHERE hash = ? AND {VALID}");
+    let ticket: Ticket = app.db.one(sql!(query, secret::hash(&token))).await?;
+    let id = ticket.attachment_id.ok_or(Error::NotFound)?;
+    let attachment = app.store(&ticket.actor()).attachment(id).await?;
     send(&app, attachment.into(), &headers).await
 }
 
@@ -178,19 +235,13 @@ pub async fn ticket_upload(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Attachment>> {
-    #[derive(Deserialize)]
-    struct Ticket {
-        card_id: i64,
-        name: Option<String>,
-        actor: String,
-        grant_id: Option<i64>,
-    }
-    let delete = "DELETE FROM ticket WHERE hash = ? AND card_id IS NOT NULL AND expires_at > unixepoch()
-        RETURNING card_id, name, actor, grant_id";
+    let delete = format!("DELETE FROM ticket WHERE hash = ? AND card_id IS NOT NULL AND {VALID} RETURNING {TICKET}");
     let ticket: Ticket = app.db.one(sql!(delete, secret::hash(&token))).await?;
+    let card = ticket.card_id.ok_or(Error::NotFound)?;
+    let place = ticket.comment_id.map_or(FilePlace::Card(card), FilePlace::Comment);
+    let actor = ticket.actor();
     let name = ticket.name.or(query.name).unwrap_or_else(|| "file".into());
-    let actor = Actor { name: ticket.actor.into(), grant: ticket.grant_id };
-    Ok(Json(app.attach(actor, &RequestKey::default(), ticket.card_id, &name, mime(&headers), content(body)).await?))
+    Ok(Json(app.attach(actor, &RequestKey::default(), place, &name, mime(&headers), content(body)).await?))
 }
 
 /// The whole content of a small file.

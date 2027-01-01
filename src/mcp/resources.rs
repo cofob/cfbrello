@@ -6,8 +6,9 @@ use super::tools::MAX_INLINE;
 use crate::{
     app::App,
     error::{Error, Result},
+    events::Seen,
     files,
-    store::{Attachment, Change},
+    store::{Actor, Attachment},
 };
 
 const INBOX: &str = "cfbrello://inbox";
@@ -30,18 +31,18 @@ pub fn templates() -> Value {
     ])
 }
 
-pub async fn list(app: &App) -> Result<Value> {
+pub async fn list(app: &App, actor: &Actor) -> Result<Value> {
     let inbox = json!({ "uri": INBOX, "name": "Inbox", "description": "Cards that are on no board", "mimeType": JSON });
     let boards =
-        app.store().boards(false).await?.into_iter().map(
+        app.store(actor).boards(false).await?.into_iter().map(
             |board| json!({ "uri": format!("cfbrello://boards/{}", board.id), "name": board.name, "mimeType": JSON }),
         );
     Ok(std::iter::once(inbox).chain(boards).collect())
 }
 
 /// The contents for `resources/read`.
-pub async fn read(app: &App, uri: &str) -> Result<Value> {
-    let store = app.store();
+pub async fn read(app: &App, actor: &Actor, uri: &str) -> Result<Value> {
+    let store = app.store(actor);
     if uri == INBOX {
         return document(uri, &store.inbox().await?);
     }
@@ -80,7 +81,7 @@ fn document(uri: &str, value: &impl Serialize) -> Result<Value> {
 }
 
 /// The URIs of the resources that a change makes different.
-pub fn changed(change: &Change) -> Vec<String> {
+pub fn changed(change: &Seen) -> Vec<String> {
     let boards = change.boards.iter().map(|&id| match id {
         0 => INBOX.to_owned(),
         id => format!("cfbrello://boards/{id}"),

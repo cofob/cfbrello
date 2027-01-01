@@ -3,6 +3,7 @@
 //! Reads run at once. Writes wait until `App::mutate` sends them as one transaction, so a function never sees
 //! its own writes, and it takes new IDs from `next_id`.
 
+mod access;
 mod activity;
 mod appearance;
 mod attachments;
@@ -13,6 +14,9 @@ mod dates;
 mod google;
 mod mentions;
 mod model;
+mod notifications;
+mod people;
+mod push;
 mod sync;
 
 use std::{
@@ -24,11 +28,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use access::{Actor, Scope, Viewer, role};
 pub use activity::Updates;
-pub use attachments::NewBlob;
+pub use attachments::{NewBlob, Place as FilePlace};
 pub use dates::Clock;
 pub use google::*;
 pub use model::*;
+pub use notifications::*;
+pub use people::*;
+pub use push::{Waiting, take_waiting, try_later};
 pub use sync::Snapshot;
 
 use crate::{
@@ -36,35 +44,17 @@ use crate::{
     error::{Error, Result, bad},
 };
 
-/// The only list without a board.
+/// For each person, the own Inbox: the only list without a board.
 pub const INBOX: i64 = 1;
 
-/// Who changes something.
-#[derive(Clone, Debug)]
-pub struct Actor {
-    /// `ui` for the owner, `mcp:<client>` for an MCP client, or the name of a part of the server.
-    pub name: Arc<str>,
-    /// The approval of an MCP client. Two clients can have the same name.
-    pub grant: Option<i64>,
-}
-
-impl From<&str> for Actor {
-    fn from(name: &str) -> Self {
-        Self { name: name.into(), grant: None }
-    }
-}
-
-impl From<&Actor> for Actor {
-    fn from(actor: &Actor) -> Self {
-        actor.clone()
-    }
-}
-
-/// What one transaction changed. The Inbox is board 0.
+/// What one transaction changed.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Change {
     pub boards: BTreeSet<i64>,
     pub cards: BTreeSet<i64>,
+    /// People whose Inbox, settings, or list of boards changed.
+    #[serde(default)]
+    pub users: BTreeSet<i64>,
 }
 
 #[derive(Default)]
@@ -72,6 +62,8 @@ struct Pending {
     statements: Vec<Statement>,
     change: Change,
     ids: HashMap<&'static str, i64>,
+    /// The boards that the viewer can see.
+    places: Option<Arc<HashMap<i64, access::Place>>>,
 }
 
 #[derive(Clone)]
@@ -124,8 +116,16 @@ impl Store {
         Ok(last + 1)
     }
 
+    /// None is the own Inbox, or something else that only this person has.
     fn touch_board(&self, board: Option<i64>) {
-        self.pending().change.boards.insert(board.unwrap_or(0));
+        match board {
+            Some(board) => _ = self.pending().change.boards.insert(board),
+            None => self.touch_users(self.actor.id()),
+        }
+    }
+
+    fn touch_users(&self, users: impl IntoIterator<Item = i64>) {
+        self.pending().change.users.extend(users);
     }
 
     /// Records a change of a board in the history.
@@ -137,10 +137,10 @@ impl Store {
     fn log(&self, column: &str, id: Option<i64>, kind: &str, data: &Value) {
         // The first statement of the transaction added the revision.
         let query = format!(
-            "INSERT INTO activity ({column}, actor, grant_id, kind, data, revision)
-             VALUES (?, ?, ?, ?, ?, (SELECT max(revision) FROM change))"
+            "INSERT INTO activity ({column}, actor, user_id, grant_id, kind, data, revision)
+             VALUES (?, ?, ?, ?, ?, ?, (SELECT max(revision) FROM change))"
         );
-        self.write(sql!(query, id, &*self.actor.name, self.actor.grant, kind, data.to_string()));
+        self.write(sql!(query, id, &*self.actor.name, self.actor.id(), self.actor.grant, kind, data.to_string()));
     }
 
     /// Marks a card of a board as changed.
