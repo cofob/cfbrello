@@ -60,7 +60,7 @@
   function paste(event: ClipboardEvent) {
     const files = event.clipboardData?.files;
     // The editor of the description takes its own pictures.
-    if (!files?.length || (event.target as Element).closest(".cf-rich-text-editor")) return;
+    if (!files?.length || event.defaultPrevented || (event.target as Element).closest(".cf-rich-text-editor")) return;
     event.preventDefault();
     attach(files);
   }

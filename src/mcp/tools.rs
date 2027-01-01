@@ -245,6 +245,9 @@ object!(NewComment {
     card_id: i64,
     /// Markdown.
     body: String,
+    /// You will add files to the comment next, so its text can be empty.
+    #[serde(default)]
+    with_files: bool,
 });
 object!(CommentChange {
     comment_id: i64,
@@ -252,7 +255,10 @@ object!(CommentChange {
     body: String,
 });
 object!(NewFile {
-    card_id: i64,
+    /// Give this or `comment_id`.
+    card_id: Option<i64>,
+    /// Puts the file into a comment that you wrote.
+    comment_id: Option<i64>,
     /// File name with its extension.
     name: String,
     /// Content as base64, up to 1 MB. Give this or `url`.
@@ -261,7 +267,10 @@ object!(NewFile {
     url: Option<String>,
 });
 object!(NewUpload {
-    card_id: i64,
+    /// Give this or `comment_id`.
+    card_id: Option<i64>,
+    /// Puts the file into a comment that you wrote.
+    comment_id: Option<i64>,
     /// File name with its extension.
     name: String,
 });
@@ -583,9 +592,9 @@ tools! {
         call.app.store(&call.actor).notifications(None, true, 50).await
     }
 
-    /// Adds a comment to a card.
+    /// Adds a comment to a card. To put files into it, call add_attachment or create_upload_url with its ID.
     write add_comment("Add comment") = |call, new: NewComment| -> Comment {
-        let id = call.app.mutate(&call.actor, async |store| store.add_comment(new.card_id, &new.body).await).await?;
+        let id = call.app.mutate(&call.actor, async |store| store.add_comment(new.card_id, &new.body, new.with_files).await).await?;
         call.app.store(&call.actor).comment(id).await
     }
 
@@ -596,14 +605,14 @@ tools! {
         call.app.store(&call.actor).comment(id).await
     }
 
-    /// Adds a small file, or a file from a public address, to a card. For a file on a computer, use create_upload_url.
+    /// Adds a small file, or a file from a public address, to a card or to your comment. For a file on a computer, use create_upload_url.
     write add_attachment("Add attachment", open_world) = |call, new: NewFile| -> Attachment {
         attach(&call, new).await
     }
 
-    /// Makes an address for the upload of one file of any size to a card, for example with curl.
+    /// Makes an address for the upload of one file of any size to a card or to your comment, for example with curl.
     write create_upload_url("Create upload URL") = |call, new: NewUpload| -> Upload {
-        let url = files::upload_link(&call.app, &call.actor, new.card_id, Some(new.name)).await?;
+        let url = files::upload_link(&call.app, &call.actor, place(new.card_id, new.comment_id)?, Some(new.name)).await?;
         Ok(Upload { command: format!("curl -fsS -T FILE '{url}'"), url })
     }
 }
@@ -624,7 +633,16 @@ fn about(part: String, error: Error) -> Error {
     }
 }
 
+fn place(card: Option<i64>, comment: Option<i64>) -> Result<FilePlace> {
+    match (card, comment) {
+        (Some(card), None) => Ok(FilePlace::Card(card)),
+        (None, Some(comment)) => Ok(FilePlace::Comment(comment)),
+        _ => bad("Give card_id or comment_id"),
+    }
+}
+
 async fn attach(Call { app, actor }: &Call, new: NewFile) -> Result<Attachment> {
+    let place = place(new.card_id, new.comment_id)?;
     match (new.data, new.url) {
         (Some(data), None) => {
             if data.len() as i64 > MAX_INLINE / 3 * 4 + 4 {
@@ -632,12 +650,12 @@ async fn attach(Call { app, actor }: &Call, new: NewFile) -> Result<Attachment> 
             }
             let Ok(bytes) = BASE64_STANDARD.decode(data.trim()) else { return bad("The data is not base64") };
             let content = stream::iter([Ok(bytes.into())]);
-            app.attach(actor, &RequestKey::default(), new.card_id, &new.name, None, content).await
+            app.attach(actor, &RequestKey::default(), place, &new.name, None, content).await
         }
         (None, Some(url)) => {
             let Ok(url) = url.parse() else { return bad("The URL is not valid") };
             let file = fetch::download(&app.http, &url, Duration::from_secs(120)).await?;
-            app.attach(actor, &RequestKey::default(), new.card_id, &new.name, file.mime.as_deref(), file.content).await
+            app.attach(actor, &RequestKey::default(), place, &new.name, file.mime.as_deref(), file.content).await
         }
         _ => bad("Give data or url"),
     }

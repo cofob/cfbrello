@@ -76,6 +76,8 @@ struct PublicCard {
 #[derive(Clone, Serialize)]
 struct PublicFile {
     id: i64,
+    /// Null for a file of the card itself.
+    comment_id: Option<i64>,
     name: String,
     mime: String,
     size: i64,
@@ -138,8 +140,19 @@ async fn open(app: &App, key: &str) -> Result<Open> {
     Ok(Open { store, id, show })
 }
 
+/// Files of comments are as public as the comments.
+fn is_shown(file: &Attachment, show: &Public) -> bool {
+    show.files && (show.comments || file.comment_id.is_none())
+}
+
 fn public_file(file: &Attachment) -> PublicFile {
-    PublicFile { id: file.id, name: file.name.clone(), mime: file.mime.clone(), size: file.size }
+    PublicFile {
+        id: file.id,
+        comment_id: file.comment_id,
+        name: file.name.clone(),
+        mime: file.mime.clone(),
+        size: file.size,
+    }
 }
 
 fn public_card(card: Card, show: &Public, covers: &[Attachment]) -> PublicCard {
@@ -159,8 +172,7 @@ fn public_card(card: Card, show: &Public, covers: &[Attachment]) -> PublicCard {
         attachments: hidden(card.attachments, show.files),
         cover: card
             .cover
-            .filter(|_| show.files)
-            .and_then(|id| covers.iter().find(|file| file.id == id))
+            .and_then(|id| covers.iter().find(|file| file.id == id && is_shown(file, show)))
             .map(public_file),
     }
 }
@@ -211,7 +223,7 @@ async fn card(State(app): State<App>, Path((key, id)): Path<(String, i64)>, head
     let details = store.card(id).await?;
     let lists: HashSet<String> =
         store.board_with_lists(board).await?.lists.into_iter().map(|list| list.list.name).collect();
-    let files: Vec<Attachment> = if show.files { details.files } else { Vec::new() };
+    let files: Vec<Attachment> = details.files.into_iter().filter(|file| is_shown(file, &show)).collect();
     let LocatedCard { card, list, .. } = details.card;
     let comments = details.discussion.into_iter().filter(|_| show.comments).map(|comment| PublicComment {
         id: comment.id,
@@ -271,10 +283,10 @@ async fn file(
     headers: HeaderMap,
 ) -> Result<Response> {
     let Open { store, show, .. } = open(&app, &key).await?;
-    if !show.files {
+    let attachment = store.attachment(id).await?;
+    if !is_shown(&attachment, &show) {
         return Err(Error::NotFound);
     }
-    let attachment = store.attachment(id).await?;
     store.check_visible(attachment.card_id).await?;
     for_everybody(files::send(&app, attachment.into(), &headers).await?)
 }

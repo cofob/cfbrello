@@ -105,7 +105,7 @@ async fn search_finds_prefixes_in_all_texts() {
     let card = add(&app, INBOX, "Купить молоко").await;
     let patch = CardPatch { description: Some("В магазине \"Ромашка\"".into()), ..Default::default() };
     change!(app, update_card(card, &patch)).unwrap();
-    let comment = change!(app, add_comment(card, "срочно")).unwrap();
+    let comment = change!(app, add_comment(card, "срочно", false)).unwrap();
     for query in ["МОЛ", "ромаш", "молоко купить", "сроч", "\"ромашка\" OR (", "молоко*"]
     {
         let found = app.store(&me()).search(query).await.unwrap().len();
@@ -131,8 +131,8 @@ async fn deletion_needs_the_archive_and_removes_everything() {
     let list = app.store(&me()).board_with_lists(board).await.unwrap().lists[0].list.id.get();
     let card = add(&app, list, "Card").await;
     let blob = NewBlob { key: "key".into(), mime: "text/plain".into(), size: 1 };
-    change!(app, add_attachment(card, "a.txt", &blob)).unwrap();
-    change!(app, add_comment(card, "text")).unwrap();
+    change!(app, add_attachment(FilePlace::Card(card), "a.txt", &blob)).unwrap();
+    change!(app, add_comment(card, "text", false)).unwrap();
     assert!(matches!(change!(app, delete_board(board)), Err(Error::BadRequest(_))));
     change!(app, update_board(board, &BoardPatch { archived: Some(true), ..Default::default() })).unwrap();
     change!(app, delete_board(board)).unwrap();
@@ -186,7 +186,7 @@ async fn unknown_ids_are_not_found() {
     let (app, _dir) = app();
     assert!(matches!(change!(app, create_list(99, "x", Color::Gray)), Err(Error::NotFound)));
     assert!(matches!(change!(app, move_card(99, INBOX, None)), Err(Error::NotFound)));
-    assert!(matches!(change!(app, add_comment(99, "x")), Err(Error::NotFound)));
+    assert!(matches!(change!(app, add_comment(99, "x", false)), Err(Error::NotFound)));
     assert!(matches!(change!(app, update_list(INBOX, &ListPatch::default())), Err(Error::BadRequest(_))));
 }
 
@@ -343,7 +343,7 @@ async fn cards_know_where_they_are_mentioned() {
     describe(a, format!("See #{target}.")).await;
     describe(c, format!("{target} pieces, x#{target}, #{target}0")).await;
     describe(target, format!("I am #{target}")).await;
-    let comment = change!(app, add_comment(b, &format!("Like #{target}"))).unwrap();
+    let comment = change!(app, add_comment(b, &format!("Like #{target}"), false)).unwrap();
     assert_eq!(found().await, [a, b]);
     change!(app, delete_comment(comment)).unwrap();
     describe(a, "Nothing".into()).await;

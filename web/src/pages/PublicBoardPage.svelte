@@ -129,6 +129,21 @@
   </div>
 {/snippet}
 
+{#snippet files(list: PublicFile[])}
+  {#if list.some(isImage)}
+    <Lightbox>
+      <ul class="pictures">
+        {#each list.filter(isImage) as image (image.id)}
+          <li><a href={fileUrl(image)}><img src={fileUrl(image)} alt={image.name} loading="lazy" /></a></li>
+        {/each}
+      </ul>
+    </Lightbox>
+  {/if}
+  {#if list.length > 0}
+    <AttachmentList label="Attachments" items={list.map((file) => ({ id: String(file.id), name: file.name, size: file.size, href: fileUrl(file) }))} />
+  {/if}
+{/snippet}
+
 {#if open && board}
   <Dialog open title={details?.title ?? find(open)?.title ?? "Card"} size="lg" onOpenChange={(shown) => !shown && closeCard()}>
     {#if !details}
@@ -155,20 +170,12 @@
             </Stack>
           </section>
         {/each}
-        {#if card.files.length > 0}
+        {const own = $derived(card.files.filter((file) => file.comment_id === null))}
+        {#if own.length > 0}
           <section aria-label="Attachments">
             <Stack gap="sm">
               <Heading level={3} size="sm">Attachments</Heading>
-              {#if card.files.some(isImage)}
-                <Lightbox>
-                  <ul class="pictures">
-                    {#each card.files.filter(isImage) as image (image.id)}
-                      <li><a href={fileUrl(image)}><img src={fileUrl(image)} alt={image.name} loading="lazy" /></a></li>
-                    {/each}
-                  </ul>
-                </Lightbox>
-              {/if}
-              <AttachmentList label="Attachments" items={card.files.map((file) => ({ id: String(file.id), name: file.name, size: file.size, href: fileUrl(file) }))} />
+              {@render files(own)}
             </Stack>
           </section>
         {/if}
@@ -179,7 +186,8 @@
               {#each card.discussion as comment (comment.id)}
                 <li class="comment">
                   <Text size="sm" tone="muted">{#if comment.author}<strong>{comment.author}</strong>, {/if}{date.format(new Date(comment.created_at))}</Text>
-                  <Markdown source={text(comment.body)} size="full" headingOffset={2} externalLinks="new-tab" breaks />
+                  {#if comment.body}<Markdown source={text(comment.body)} size="full" headingOffset={2} externalLinks="new-tab" breaks />{/if}
+                  {@render files(card.files.filter((file) => file.comment_id === comment.id))}
                 </li>
               {/each}
             </ul>

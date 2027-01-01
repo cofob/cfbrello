@@ -128,6 +128,10 @@ ALTER TABLE login_flow ADD COLUMN invitation TEXT;
 
 ALTER TABLE comment ADD COLUMN user_id INTEGER REFERENCES user ON DELETE SET NULL;
 UPDATE comment SET user_id = 1;
+-- A file can belong to a comment of its card, and goes away with it.
+ALTER TABLE attachment ADD COLUMN comment_id INTEGER REFERENCES comment ON DELETE CASCADE;
+CREATE INDEX attachment_comment ON attachment (comment_id) WHERE comment_id IS NOT NULL;
+ALTER TABLE ticket ADD COLUMN comment_id INTEGER REFERENCES comment ON DELETE CASCADE;
 ALTER TABLE activity ADD COLUMN user_id INTEGER REFERENCES user ON DELETE SET NULL;
 UPDATE activity SET user_id = 1 WHERE actor NOT IN ('auto', 'google');
 

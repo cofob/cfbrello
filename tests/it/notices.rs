@@ -159,7 +159,9 @@ async fn public_boards_show_only_what_they_should() {
     let patch =
         json!({ "assignee_ids": [anna.id().await], "description": format!("After #{secret}"), "due": "2027-01-01" });
     assert!(service.owner().status(Method::PATCH, &path, &patch).await.is_success());
-    anna.post(&format!("{path}/comments"), json!({ "body": "Nice comment" })).await;
+    let comment = anna.post(&format!("{path}/comments"), json!({ "body": "Nice comment" })).await["id"].clone();
+    let sketch = anna.request(Method::POST, &format!("/api/comments/{comment}/attachments?name=sketch.txt")).body("s");
+    let sketch = crate::json(sketch.send().await.unwrap()).await["id"].as_i64().unwrap();
     let upload = service.request(Method::POST, &format!("{path}/attachments?name=a.txt")).body("content");
     let file = crate::json(upload.send().await.unwrap()).await["id"].as_i64().unwrap();
 
@@ -179,12 +181,13 @@ async fn public_boards_show_only_what_they_should() {
     assert_eq!(view["lists"][0]["cards"][0]["title"], "Song");
     let details = nobody.get(&format!("{open}/cards/{card}")).await;
     assert_eq!((&details["due"], &details["files"][0]["name"]), (&json!("2027-01-01"), &json!("a.txt")));
-    for hidden in ["Anna", "anna", "Owner", "Nice comment", "Secret", "Inbox", "team", "example.com"] {
+    for hidden in ["Anna", "anna", "Owner", "Nice comment", "sketch", "Secret", "Inbox", "team", "example.com"] {
         assert!(!view.to_string().contains(hidden) && !details.to_string().contains(hidden), "{hidden}: {details}");
     }
     assert_eq!((&details["comments"], &details["history"]), (&json!(0), &json!([])));
     let get = async |path: &str| nobody.status(Method::GET, path, &json!({})).await;
     assert_eq!(get(&format!("{open}/files/{file}/a.txt")).await, StatusCode::OK);
+    assert_eq!(get(&format!("{open}/files/{sketch}/sketch.txt")).await, StatusCode::NOT_FOUND);
     assert_eq!(get(&format!("{open}/cards/{secret}")).await, StatusCode::NOT_FOUND);
     assert_eq!(get("/api/public/wrong").await, StatusCode::NOT_FOUND);
     assert_eq!(nobody.status(Method::POST, &open, &json!({})).await, StatusCode::METHOD_NOT_ALLOWED);
@@ -196,6 +199,8 @@ async fn public_boards_show_only_what_they_should() {
     let again = nobody.request(Method::GET, &open).header("if-none-match", tag).send().await.unwrap();
     assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
 
+    set(json!({ "comments": true })).await;
+    assert_eq!(get(&format!("{open}/files/{sketch}/sketch.txt")).await, StatusCode::OK);
     set(json!({ "comments": true, "people": true, "history": true, "files": false })).await;
     let details = nobody.get(&format!("{open}/cards/{card}")).await;
     assert_eq!(details["discussion"][0]["author"], "Anna");

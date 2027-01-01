@@ -388,6 +388,9 @@ async fn check_item(
 #[derive(Deserialize)]
 struct CommentBody {
     body: String,
+    /// Files come after the comment, so it can be without text.
+    #[serde(default)]
+    with_files: bool,
 }
 
 async fn create_comment(
@@ -397,7 +400,7 @@ async fn create_comment(
     key: RequestKey,
     Json(new): Json<CommentBody>,
 ) -> Answer<Comment> {
-    let id = app.create(&actor, &key, async |store| store.add_comment(card, &new.body).await).await?;
+    let id = app.create(&actor, &key, async |store| store.add_comment(card, &new.body, new.with_files).await).await?;
     Ok(Json(app.store(&actor).comment(id).await?))
 }
 

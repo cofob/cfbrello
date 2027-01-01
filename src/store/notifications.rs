@@ -238,7 +238,8 @@ impl Store {
         old: Option<&str>,
     ) -> Result<()> {
         let about = About { card: Some(card), ..About::default() };
-        let data = json!({ "text": start_of(text) });
+        // A comment can have only files.
+        let data = json!({ "text": Some(start_of(text)).filter(|text| !text.is_empty()) });
         let mentioned = self.mentioned(board, text, old.unwrap_or_default()).await?;
         if old.is_none() {
             let others = self.watchers(card).await?.into_iter().filter(|id| !mentioned.contains(id)).collect();

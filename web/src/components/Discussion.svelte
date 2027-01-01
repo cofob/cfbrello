@@ -1,14 +1,17 @@
 <script lang="ts">
   import {
     Button,
+    AttachmentList,
     Disclosure,
     Heading,
+    IconButton,
     MessageComposer,
     RelativeTime,
     Text,
     Timeline,
     useConfirm,
   } from "@cofob2/design-system-svelte";
+  import { Paperclip } from "@lucide/svelte";
   import { slide } from "svelte/transition";
   import { api } from "../lib/api";
   import { atLeast, boardPeople, nameOf } from "../lib/access.svelte";
@@ -18,7 +21,9 @@
   import { ms, shift } from "../lib/motion.svelte";
   import { store } from "../lib/store.svelte";
   import type { CardDetails, Comment, Role } from "../lib/types";
+  import { uploads } from "../lib/uploads.svelte";
   import CardText from "./CardText.svelte";
+  import Files from "./Files.svelte";
 
   let { card, role }: { card: CardDetails; role: Role } = $props();
 
@@ -29,9 +34,19 @@
   ];
   const mine = (comment: Comment) => comment.author?.id === store.me.user.id && atLeast(role, "commenter");
   let editing = $state<number | null>(null);
+  /** Files for the next comment. They go out after its text. */
+  let chosen = $state.raw<{ id: string; file: File }[]>([]);
+  let picker = $state<HTMLInputElement>();
+  const choose = (files: Iterable<File>) =>
+    (chosen = [...chosen, ...[...files].filter((file) => uploads.fits(file)).map((file) => ({ id: crypto.randomUUID(), file }))]);
 
   async function add(body: string) {
-    return (await store.change(() => api.post<Comment>(`/cards/${card.id}/comments`, { body }))) !== undefined;
+    const files = chosen.map(({ file }) => file);
+    const comment = await store.change(() => api.post<Comment>(`/cards/${card.id}/comments`, { body, with_files: files.length > 0 }));
+    if (!comment) return false;
+    chosen = [];
+    uploads.add(card.id, files, comment.id);
+    return true;
   }
 
   async function edit(comment: Comment, body: string) {
@@ -67,6 +82,7 @@
         {#if editing === comment.id}
           <MessageComposer
             defaultValue={comment.body}
+            allowEmpty={card.files.some((file) => file.comment_id === comment.id)}
             label="Comment"
             sendLabel="Save"
             {suggestions}
@@ -74,7 +90,8 @@
           />
           <Button variant="ghost" size="sm" onclick={() => (editing = null)}>Cancel</Button>
         {:else}
-          <CardText source={comment.body} />
+          {#if comment.body}<CardText source={comment.body} />{/if}
+          <Files {card} comment={comment.id} editable={mine(comment) || atLeast(role, "admin")} />
           <div class="comment__actions">
             {#if mine(comment)}<Button variant="ghost" size="sm" onclick={() => (editing = comment.id)}>Edit</Button>{/if}
             {#if mine(comment) || atLeast(role, "admin")}<Button variant="ghost" size="sm" onclick={() => remove(comment)}>Delete</Button>{/if}
@@ -84,7 +101,31 @@
     {/each}
   </ul>
   {#if atLeast(role, "commenter")}
-    <MessageComposer label="New comment" placeholder="Write a comment" sendLabel="Add comment" {suggestions} onSend={add} />
+    <MessageComposer label="New comment" placeholder="Write a comment" sendLabel="Add comment" {suggestions} allowEmpty={chosen.length > 0} onSend={add} onFiles={choose}>
+      {#snippet header()}
+        {#if chosen.length > 0}
+          <AttachmentList
+            label="Files for the comment"
+            items={chosen.map(({ id, file }) => ({ id, name: file.name, size: file.size }))}
+            onRemove={(id) => (chosen = chosen.filter((entry) => entry.id !== id))}
+          />
+        {/if}
+      {/snippet}
+      {#snippet actions()}
+        <IconButton label="Add files to the comment" variant="ghost" size="sm" onclick={() => picker?.click()}><Paperclip /></IconButton>
+      {/snippet}
+    </MessageComposer>
+    <input
+      bind:this={picker}
+      type="file"
+      multiple
+      hidden
+      aria-label="Files for the comment"
+      onchange={(event) => {
+        choose([...(event.currentTarget.files ?? [])]);
+        event.currentTarget.value = "";
+      }}
+    />
   {:else if card.discussion.length === 0}<Text size="sm" tone="muted">No comments</Text>{/if}
 </section>
 

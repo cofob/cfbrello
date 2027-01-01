@@ -123,6 +123,8 @@ fn routes() -> Vec<(&'static str, &'static str, Value, Need)> {
         ("DELETE", "/attachments/{attachment}", none(), Role(3)),
         ("GET", "/attachments/{attachment}/{name}", none(), Role(1)),
         ("POST", "/cards/{card}/attachments?name=a.txt", none(), Role(3)),
+        // As for the text, only the author adds files to a comment.
+        ("POST", "/comments/{comment}/attachments?name=a.txt", none(), Role(5)),
         ("GET", "/backgrounds", none(), Anybody),
         ("GET", "/images/{image}", none(), Role(1)),
         ("POST", "/images?name=a.txt", none(), Anybody),
@@ -531,6 +533,33 @@ async fn comments_belong_to_their_authors() {
     let path = format!("/api/comments/{}", comment["id"]);
     assert!(anna.status(Method::PATCH, &path, &json!({ "body": "Very nice" })).await.is_success());
     assert_eq!(service.owner().status(Method::PATCH, &path, &json!({ "body": "Bad" })).await, StatusCode::FORBIDDEN);
+
+    // A comment can have files, also without a text.
+    let upload = async |person: &Person, comment: &Value, name: &str| {
+        let request = person.request(Method::POST, &format!("/api/comments/{comment}/attachments?name={name}"));
+        request.body("content").send().await.unwrap()
+    };
+    let comments = format!("/api/cards/{card}/comments");
+    assert_eq!(anna.status(Method::POST, &comments, &json!({ "body": "" })).await, StatusCode::BAD_REQUEST);
+    let empty = anna.post(&comments, json!({ "body": "", "with_files": true })).await;
+    let file = read(upload(&anna, &empty["id"], "a.txt").await).await;
+    assert_eq!(file["comment_id"], empty["id"]);
+    assert_eq!(upload(&service.owner(), &empty["id"], "b.txt").await.status(), StatusCode::FORBIDDEN);
+    let edit = format!("/api/comments/{}", empty["id"]);
+    assert!(anna.status(Method::PATCH, &edit, &json!({ "body": "" })).await.is_success());
+    let seen = service.get(&format!("/api/cards/{card}")).await;
+    assert_eq!((&seen["files"][0]["id"], &seen["attachments"]), (&file["id"], &json!(0)));
+    assert!(!seen["history"].to_string().contains("a.txt"));
+    // An editor cannot take the file of another person away, but the author can.
+    let editor = service.join("editor", json!({ "board_id": board, "role": "editor" })).await;
+    let gone = format!("/api/attachments/{}", file["id"]);
+    assert_eq!(editor.status(Method::DELETE, &gone, &json!({})).await, StatusCode::FORBIDDEN);
+    assert!(anna.status(Method::DELETE, &gone, &json!({})).await.is_success());
+    let last = read(upload(&anna, &empty["id"], "c.txt").await).await;
+    // The files go away with their comment.
+    assert!(anna.status(Method::DELETE, &edit, &json!({})).await.is_success());
+    let gone = service.owner().status(Method::GET, &format!("/api/attachments/{}/c.txt", last["id"]), &json!({})).await;
+    assert_eq!(gone, StatusCode::NOT_FOUND);
     assert!(anna.status(Method::DELETE, &path, &json!({})).await.is_success());
 }
 

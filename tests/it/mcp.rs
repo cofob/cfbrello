@@ -381,13 +381,25 @@ async fn agents_work_with_people() {
     let new = json!({ "list_id": list, "title": "Song", "assignee_ids": [anna_id] });
     let card = ok(&client, "create_card", new).await;
     assert_eq!(card["assignees"][0]["handle"], "anna");
+    let comment = json!({ "card_id": card["id"], "body": "", "with_files": true });
+    let comment = ok(&client, "add_comment", comment).await["id"].clone();
+    let file = json!({ "comment_id": comment, "name": "a.txt", "data": "YQ==" });
+    assert_eq!(ok(&client, "add_attachment", file).await["comment_id"], comment);
+    let link = ok(&client, "create_upload_url", json!({ "comment_id": comment, "name": "b.txt" })).await["url"].clone();
+    let sent = service.http.put(link.as_str().unwrap()).body("b").send().await.unwrap();
+    assert_eq!(crate::json(sent).await["comment_id"], comment);
+    let both = json!({ "card_id": card["id"], "comment_id": comment, "name": "a.txt", "data": "YQ==" });
+    assert_eq!(call(&client, "add_attachment", both).await.is_error, Some(true));
     assert_eq!(ok(&client, "search_cards", json!({ "assignee_id": anna_id })).await["cards"][0]["id"], card["id"]);
     client.cancel().await.unwrap();
 
     service.cookie = cookie;
     let client = connect(&service, true, ProtocolVersion::V_2025_11_25).await;
     let notices = ok(&client, "list_notifications", json!({})).await;
-    assert_eq!((&notices["notifications"][0]["kind"], &notices["unread"]), (&json!("assigned"), &json!(1)));
+    // The newest is first. A comment without a text has none here either.
+    let kinds: Vec<_> = notices["notifications"].as_array().unwrap().iter().map(|one| one["kind"].as_str().unwrap()).collect();
+    assert_eq!((kinds, &notices["unread"]), (vec!["commented", "assigned"], &json!(2)));
+    assert_eq!(notices["notifications"][0]["text"], Value::Null);
     // The agent of another person has its own name and that of the person.
     let history = ok(&client, "get_card", json!({ "card_id": card["id"] })).await["history"].clone();
     assert_eq!((&history[0]["actor"], &history[0]["author"]["handle"]), (&json!("mcp:Test"), &json!("owner")));

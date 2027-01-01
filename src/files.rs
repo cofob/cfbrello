@@ -16,7 +16,7 @@ use crate::{
     db::sql,
     error::{Error, Result},
     secret,
-    store::{Actor, Attachment, Image, Viewer},
+    store::{Actor, Attachment, FilePlace, Image, Viewer},
 };
 
 const TICKET_SECONDS: i64 = 10 * 60;
@@ -43,7 +43,21 @@ pub async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Attachment>> {
-    Ok(Json(app.attach(&actor, &key, card, &query.name, mime(&headers), content(body)).await?))
+    let place = FilePlace::Card(card);
+    Ok(Json(app.attach(&actor, &key, place, &query.name, mime(&headers), content(body)).await?))
+}
+
+pub async fn upload_to_comment(
+    State(app): State<App>,
+    actor: Actor,
+    Path(comment): Path<i64>,
+    Query(query): Query<UploadQuery>,
+    key: RequestKey,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Attachment>> {
+    let place = FilePlace::Comment(comment);
+    Ok(Json(app.attach(&actor, &key, place, &query.name, mime(&headers), content(body)).await?))
 }
 
 pub async fn download(
@@ -146,29 +160,32 @@ fn parse_range(value: &str, size: u64) -> Option<std::ops::Range<u64>> {
     }
 }
 
-/// A link that uploads one file to a card. It works one time and without a session.
-pub async fn upload_link(app: &App, actor: &Actor, card: i64, name: Option<String>) -> Result<String> {
-    app.store(actor).check_card(card).await?;
-    link(app, actor, Some(card), None, name).await
+/// A link that uploads one file to a card or to a comment. It works one time and without a session.
+pub async fn upload_link(app: &App, actor: &Actor, place: FilePlace, name: Option<String>) -> Result<String> {
+    let (card, comment) = app.store(actor).check_place(place).await?;
+    link(app, actor, Some(card), comment, None, name).await
 }
 
 /// A link that downloads an attachment without a session.
 pub async fn download_link(app: &App, actor: &Actor, attachment: i64) -> Result<String> {
-    link(app, actor, None, Some(attachment), None).await
+    link(app, actor, None, None, Some(attachment), None).await
 }
 
 async fn link(
     app: &App,
     by: &Actor,
     card: Option<i64>,
+    comment: Option<i64>,
     attachment: Option<i64>,
     name: Option<String>,
 ) -> Result<String> {
     let token = secret::random();
-    let insert = "INSERT INTO ticket (hash, card_id, attachment_id, name, actor, user_id, grant_id, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, unixepoch() + ?)";
+    let insert =
+        "INSERT INTO ticket (hash, card_id, comment_id, attachment_id, name, actor, user_id, grant_id, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch() + ?)";
     let Actor { name: actor, grant, .. } = by;
-    let insert = sql!(insert, secret::hash(&token), card, attachment, name, &**actor, by.id(), grant, TICKET_SECONDS);
+    let insert =
+        sql!(insert, secret::hash(&token), card, comment, attachment, name, &**actor, by.id(), grant, TICKET_SECONDS);
     app.db.run(insert).await?;
     Ok(format!("{}/t/{token}", app.config.origin()))
 }
@@ -177,6 +194,7 @@ async fn link(
 #[derive(Deserialize)]
 struct Ticket {
     card_id: Option<i64>,
+    comment_id: Option<i64>,
     attachment_id: Option<i64>,
     name: Option<String>,
     actor: String,
@@ -184,7 +202,7 @@ struct Ticket {
     grant_id: Option<i64>,
 }
 
-const TICKET: &str = "card_id, attachment_id, name, actor, user_id, grant_id";
+const TICKET: &str = "card_id, comment_id, attachment_id, name, actor, user_id, grant_id";
 const VALID: &str = "expires_at > unixepoch() AND user_id IN (SELECT id FROM user WHERE disabled_at IS NULL)";
 
 impl Ticket {
@@ -219,9 +237,11 @@ pub async fn ticket_upload(
 ) -> Result<Json<Attachment>> {
     let delete = format!("DELETE FROM ticket WHERE hash = ? AND card_id IS NOT NULL AND {VALID} RETURNING {TICKET}");
     let ticket: Ticket = app.db.one(sql!(delete, secret::hash(&token))).await?;
-    let (actor, card) = (ticket.actor(), ticket.card_id.ok_or(Error::NotFound)?);
+    let card = ticket.card_id.ok_or(Error::NotFound)?;
+    let place = ticket.comment_id.map_or(FilePlace::Card(card), FilePlace::Comment);
+    let actor = ticket.actor();
     let name = ticket.name.or(query.name).unwrap_or_else(|| "file".into());
-    Ok(Json(app.attach(actor, &RequestKey::default(), card, &name, mime(&headers), content(body)).await?))
+    Ok(Json(app.attach(actor, &RequestKey::default(), place, &name, mime(&headers), content(body)).await?))
 }
 
 /// The whole content of a small file.

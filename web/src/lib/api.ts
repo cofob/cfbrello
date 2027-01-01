@@ -56,8 +56,9 @@ function sendFile<T>(path: string, file: File, onProgress?: (percent: number) =>
   return promise;
 }
 
-export const upload = (card: number, file: File, onProgress?: (percent: number) => void) =>
-  sendFile<Attachment>(`/cards/${card}/attachments`, file, onProgress);
+/** Without a comment, the file belongs to the card itself. */
+export const upload = (card: number, comment: number | null, file: File, onProgress?: (percent: number) => void) =>
+  sendFile<Attachment>(`/${comment === null ? `cards/${card}` : `comments/${comment}`}/attachments`, file, onProgress);
 export const uploadImage = (file: File) => sendFile<Image>("/images", file);
 
 export const fileUrl = ({ id, name }: Pick<Attachment, "id" | "name">) =>

@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 pub use access::{Actor, Scope, Viewer, role};
 pub use activity::Updates;
-pub use attachments::NewBlob;
+pub use attachments::{NewBlob, Place as FilePlace};
 pub use dates::Clock;
 pub use google::*;
 pub use model::*;

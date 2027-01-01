@@ -6,6 +6,7 @@ import type { Attachment } from "./types";
 interface Upload {
   id: string;
   card: number;
+  comment: number | null;
   file: File;
   progress: number;
   error?: string;
@@ -14,21 +15,32 @@ interface Upload {
 class Uploads {
   list = $state<Upload[]>([]);
 
-  add(card: number, files: Iterable<File>) {
-    for (const file of files) void this.send(card, file).catch(() => {});
+  add(card: number, files: Iterable<File>, comment: number | null = null) {
+    for (const file of files) void this.send(card, file, comment).catch(() => {});
+  }
+
+  /** Files that are on their way, and those that failed. */
+  of(card: number, comment: number | null = null) {
+    return this.list
+      .filter((upload) => upload.card === card && upload.comment === comment)
+      .map(({ id, file, progress, error }) => ({ id, name: file.name, size: file.size, ...(error ? { error } : { progress }) }));
+  }
+
+  /** Says at once that a file is too large, before the comment for it exists. */
+  fits(file: File): boolean {
+    if (file.size <= store.me.max_upload) return true;
+    const limit = Math.round(store.me.max_upload / 1024 / 1024);
+    toast({ title: `${file.name} is larger than ${limit} MB`, tone: "danger" });
+    return false;
   }
 
   /** Uploads one file. A failed upload stays in the list, so that the person can try again. */
-  async send(card: number, file: File): Promise<Attachment> {
-    if (file.size > store.me.max_upload) {
-      const limit = Math.round(store.me.max_upload / 1024 / 1024);
-      toast({ title: `${file.name} is larger than ${limit} MB`, tone: "danger" });
-      throw new Error("The file is too large");
-    }
-    this.list.push({ id: crypto.randomUUID(), card, file, progress: 0 });
+  async send(card: number, file: File, comment: number | null = null): Promise<Attachment> {
+    if (!this.fits(file)) throw new Error("The file is too large");
+    this.list.push({ id: crypto.randomUUID(), card, comment, file, progress: 0 });
     const entry = this.list.at(-1)!;
     try {
-      const attachment = await upload(card, file, (percent) => (entry.progress = percent));
+      const attachment = await upload(card, comment, file, (percent) => (entry.progress = percent));
       await store.refresh();
       this.remove(entry.id);
       return attachment;
@@ -45,7 +57,7 @@ class Uploads {
   retry(id: string) {
     const entry = this.list.find((entry) => entry.id === id);
     this.remove(id);
-    if (entry) this.add(entry.card, [entry.file]);
+    if (entry) this.add(entry.card, [entry.file], entry.comment);
   }
 }
 

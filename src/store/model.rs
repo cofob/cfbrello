@@ -186,6 +186,7 @@ pub struct Card {
     pub checklist_done: i64,
     pub checklist_total: i64,
     pub comments: i64,
+    /// Without the files of comments.
     pub attachments: i64,
     /// ID of the image attachment that the board shows on the card.
     pub cover: Option<i64>,
@@ -264,6 +265,9 @@ pub struct ChecklistItem {
 pub struct Attachment {
     pub id: i64,
     pub card_id: i64,
+    /// The comment with this file. Null for a file of the card itself.
+    #[serde(default)]
+    pub comment_id: Option<i64>,
     pub name: String,
     pub mime: String,
     /// Bytes.

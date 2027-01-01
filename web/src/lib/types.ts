@@ -232,6 +232,8 @@ export interface Checklist {
 export interface Attachment {
   id: number;
   card_id: number;
+  /** The comment with this file. Null for a file of the card itself. */
+  comment_id: number | null;
   name: string;
   mime: string;
   size: number;
@@ -333,6 +335,7 @@ export interface Consent {
 /** What everybody on the internet sees of a board. */
 export interface PublicFile {
   id: number;
+  comment_id: number | null;
   name: string;
   mime: string;
   size: number;

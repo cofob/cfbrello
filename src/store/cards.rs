@@ -26,7 +26,7 @@ pub(super) fn columns(viewer: Viewer) -> String {
   (SELECT count(*) FROM checklist_item i JOIN checklist k ON k.id = i.checklist_id
    WHERE k.card_id = c.id) AS checklist_total,
   (SELECT count(*) FROM comment WHERE card_id = c.id) AS comments,
-  (SELECT count(*) FROM attachment WHERE card_id = c.id) AS attachments,
+  (SELECT count(*) FROM attachment WHERE card_id = c.id AND comment_id IS NULL) AS attachments,
   (SELECT e.url {event} AND {mine}) AS event_url,
   EXISTS (SELECT 1 {event}) AS from_event,
   EXISTS (SELECT 1 FROM google_event e WHERE e.card_id = c.id AND e.occurrence IS NOT NULL AND e.repeats) AS repeats,
@@ -101,6 +101,23 @@ impl Store {
     /// Before an upload: the person can add a file to the card.
     pub async fn check_card(&self, id: i64) -> Result<()> {
         self.own_card(id, Role::Editor).await.map(drop)
+    }
+
+    /// Before an upload: the comment belongs to this person. Returns its card.
+    pub async fn check_comment(&self, id: i64) -> Result<i64> {
+        let place = self.place_of_comment(id).await?;
+        self.require(place.board_id, Role::Commenter).await?;
+        self.check_author(&self.comment(id).await?)?;
+        Ok(place.card_id)
+    }
+
+    fn check_author(&self, comment: &Comment) -> Result<()> {
+        // An agent changes only what it wrote, and not the words of the person.
+        let other_agent = self.actor.grant.is_some() && comment.actor != *self.actor.name;
+        if comment.author.as_ref().map(|author| author.id) != self.actor.id() || other_agent {
+            return Err(Error::Forbidden("You can change only your own comments"));
+        }
+        Ok(())
     }
 
     /// For everybody on the internet, the archive is not there.
@@ -659,9 +676,9 @@ impl Store {
         Ok(())
     }
 
-    /// Returns the ID of the new comment.
-    pub async fn add_comment(&self, card: i64, body: &str) -> Result<i64> {
-        let body = comment_text(body)?;
+    /// Returns the ID of the new comment. Its files come after it, and then it needs no text.
+    pub async fn add_comment(&self, card: i64, body: &str, with_files: bool) -> Result<i64> {
+        let body = comment_text(body, with_files)?;
         let board = self.own_card(card, Role::Commenter).await?.board_id;
         let id = self.next_id("comment").await?;
         self.write(sql!(
@@ -678,15 +695,13 @@ impl Store {
     }
 
     pub async fn update_comment(&self, id: i64, body: &str) -> Result<()> {
-        let body = comment_text(body)?;
+        let files = "SELECT id FROM attachment WHERE comment_id = ? LIMIT 1";
+        let has_files = self.db.optional::<Id>(sql!(files, id)).await?.is_some();
+        let body = comment_text(body, has_files)?;
         let place = self.place_of_comment(id).await?;
         self.require(place.board_id, Role::Commenter).await?;
         let comment = self.comment(id).await?;
-        // An agent changes only what it wrote, and not the words of the person.
-        let other_agent = self.actor.grant.is_some() && comment.actor != *self.actor.name;
-        if comment.author.map(|author| author.id) != self.actor.id() || other_agent {
-            return Err(Error::Forbidden("You can change only your own comments"));
-        }
+        self.check_author(&comment)?;
         self.write(sql!(format!("UPDATE comment SET body = ?, edited_at = {NOW} WHERE id = ?"), body, id));
         self.log_card(place.card_id, place.board_id, "comment_edited", json!({ "comment_id": id }));
         self.notify_comment(place.card_id, place.board_id, body, Some(&comment.body)).await?;
@@ -729,9 +744,9 @@ pub(super) fn comments(viewer: Viewer) -> String {
     format!("SELECT id, card_id, body, {}, created_at, edited_at FROM comment", viewer.author("comment"))
 }
 
-fn comment_text(body: &str) -> Result<&str> {
+fn comment_text(body: &str, can_be_empty: bool) -> Result<&str> {
     match body.trim() {
-        "" => bad("The comment is empty"),
+        "" if !can_be_empty => bad("The comment is empty"),
         body => Ok(body),
     }
 }

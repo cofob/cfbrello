@@ -13,7 +13,7 @@ use crate::{
     error::{Error, Result, bad},
     platform::{Blobs, Cache, Http, Mailer, Signal},
     secret,
-    store::{Actor, Attachment, Image, NewBlob, Store},
+    store::{Actor, Attachment, FilePlace, Image, NewBlob, Store},
 };
 
 /// The name for changes that a rule makes after some time.
@@ -139,19 +139,19 @@ impl App {
         .await
     }
 
-    /// Stores a file and adds it to a card.
+    /// Stores a file and adds it to a card or to a comment.
     pub async fn attach(
         &self,
         actor: impl Into<Actor>,
         key: &RequestKey,
-        card: i64,
+        place: FilePlace,
         name: &str,
         mime: Option<&str>,
         content: impl Stream<Item = Result<Bytes>> + Send,
     ) -> Result<Attachment> {
         let actor = actor.into();
         let store = self.store(&actor);
-        store.check_card(card).await?;
+        store.check_place(place).await?;
         if let Some(key) = &key.of(&actor)
             && let Some(id) = store.request(key).await?
         {
@@ -163,7 +163,7 @@ impl App {
         let name = file_name(name);
         let mime = file_type(&name, mime);
         let blob = self.store_blob(mime, content).await?;
-        let id = self.create(&actor, key, async |store| store.add_attachment(card, &name, &blob).await).await?;
+        let id = self.create(&actor, key, async |store| store.add_attachment(place, &name, &blob).await).await?;
         store.attachment(id).await
     }
 

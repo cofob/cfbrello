@@ -48,6 +48,7 @@ pub fn routes(app: App) -> Router {
     let google = google::router().route_layer(user.clone());
     let files = Router::new()
         .route("/api/cards/{id}/attachments", post(files::upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/comments/{id}/attachments", post(files::upload_to_comment).layer(DefaultBodyLimit::disable()))
         .route("/api/attachments/{id}/{name}", get(files::download))
         .route("/api/images", post(files::upload_image).layer(DefaultBodyLimit::disable()))
         .route("/api/images/{id}", get(files::download_image))
