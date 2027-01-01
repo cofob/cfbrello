@@ -162,7 +162,7 @@ pub async fn clean_up(app: App) {
 pub async fn sync_google(app: App) {
     let mut changes = app.signal.wait_for_changes(Duration::MAX);
     loop {
-        match google::sync(&app, false).await {
+        match google::sync(&app, None).await {
             Ok(Progress::More) => continue,
             Ok(_) => {}
             Err(error) => tracing::warn!("synchronization with Google failed: {error:?}"),

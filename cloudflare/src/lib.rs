@@ -36,7 +36,7 @@ async fn fetch(request: HttpRequest, env: Env, context: Context) -> Result<http:
 }
 
 async fn sync_google(app: App) {
-    if let Err(error) = google::sync(&app, false).await {
+    if let Err(error) = google::sync(&app, None).await {
         console_error!("synchronization with Google failed: {error:?}");
     }
 }

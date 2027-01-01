@@ -130,11 +130,13 @@ async fn answer(app: &App, access: Access, request: &Request) -> Result<Value, F
             Ok(cached(json!({ "tools": tools.collect::<Vec<_>>() }), 5 * MINUTE))
         }
         "tools/call" => call_tool(app, access, request).await,
-        "resources/list" => Ok(cached(json!({ "resources": resources::list(app).await.map_err(failure)? }), 0)),
+        "resources/list" => {
+            Ok(cached(json!({ "resources": resources::list(app, &access.actor).await.map_err(failure)? }), 0))
+        }
         "resources/templates/list" => Ok(cached(json!({ "resourceTemplates": resources::templates() }), 60 * MINUTE)),
         "resources/read" => {
             let uri = request.text("uri")?;
-            Ok(cached(json!({ "contents": [resources::read(app, uri).await.map_err(failure)?] }), 0))
+            Ok(cached(json!({ "contents": [resources::read(app, &access.actor, uri).await.map_err(failure)?] }), 0))
         }
         _ => Err(Failure::unknown_method(request)),
     }
@@ -184,7 +186,7 @@ fn listen(app: App, access: Access, request: Request) -> Response {
     let mut end = request.result(json!({}), server_info(&app));
     end.0["result"]["_meta"][protocol::SUBSCRIPTION_ID] = request.id.clone();
 
-    let changes = changes(&app, None, SUBSCRIPTION).then(move |change| {
+    let changes = changes(&app, &access.actor, None, SUBSCRIPTION).then(move |change| {
         let changed: Vec<String> = match &change {
             events::Event::Changed { change, .. } => {
                 resources::changed(change).into_iter().filter(|uri| uris.contains(uri)).collect()

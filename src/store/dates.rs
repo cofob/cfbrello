@@ -95,7 +95,7 @@ impl Period {
     }
 }
 
-/// The local time of the owner.
+/// The local time of a person or a team.
 #[derive(Clone, Debug)]
 pub struct Clock {
     pub now: Timestamp,
@@ -160,23 +160,31 @@ struct Early {
 }
 
 impl Store {
-    pub async fn clock(&self) -> Result<Clock> {
+    pub async fn clock(&self, scope: Scope) -> Result<Clock> {
         #[derive(Deserialize)]
         struct Row {
             now: i64,
             zone: Option<String>,
             week_start: Option<i64>,
         }
-        let query = "SELECT unixepoch() AS now, (SELECT time_zone FROM google_account) AS zone,
-            (SELECT data ->> 'week_start' FROM preferences) AS week_start";
-        let row: Row = self.db.one(sql!(query)).await?;
+        let query = match scope {
+            // Google knows where the person is now.
+            Scope::User(_) => {
+                "SELECT unixepoch() AS now, coalesce((SELECT time_zone FROM google_user WHERE user_id = u.id), u.time_zone) AS zone,
+                 (SELECT data ->> 'week_start' FROM user_preferences WHERE user_id = u.id) AS week_start
+                 FROM user u WHERE u.id = ?"
+            }
+            Scope::Team(_) => "SELECT unixepoch() AS now, time_zone AS zone, week_start FROM team WHERE id = ?",
+        };
+        let (Scope::User(id) | Scope::Team(id)) = scope;
+        let row: Row = self.db.one(sql!(query, id)).await?;
         Clock::new(Timestamp::from_second(row.now)?, row.zone.as_deref(), row.week_start.unwrap_or(1))
     }
 
     async fn dated_lists(&self, board: Option<i64>) -> Result<Vec<List>> {
         let query = format!(
             "{} FROM list WHERE board_id = ? AND takes_due <> 'none' AND archived_at IS NULL",
-            boards::LIST_COLUMNS
+            boards::list_columns()
         );
         self.db.all(sql!(query, board)).await
     }
@@ -193,26 +201,41 @@ impl Store {
     /// The list of a board that takes a card with this period.
     pub(super) async fn dated_list(&self, board: Option<i64>, period: &Period) -> Result<Option<List>> {
         let Some(day) = period.day() else { return Ok(None) };
-        let wanted = self.clock().await?.list_of(day);
+        let wanted = self.clock(self.scope(board).await?).await?.list_of(day);
         Ok(choose(self.dated_lists(board).await?, wanted))
     }
 
     /// Cards whose day came closer, and their new lists. A card never goes to a less urgent list, because the owner
     /// can start with it earlier.
     async fn closer_cards(&self) -> Result<Vec<(Early, List)>> {
-        let clock = self.clock().await?;
+        #[derive(Deserialize)]
+        struct Owner {
+            owner_id: Option<i64>,
+            team_id: Option<i64>,
+        }
+        let owners = "SELECT DISTINCT owner_id, team_id FROM board WHERE archived_at IS NULL AND id IN
+            (SELECT board_id FROM list WHERE takes_due IN ('week', 'later') AND archived_at IS NULL)";
+        let mut found = Vec::new();
+        for Owner { owner_id, team_id } in self.db.all(sql!(owners)).await? {
+            self.add_closer_cards(Scope::of(owner_id, team_id)?, &mut found).await?;
+        }
+        Ok(found)
+    }
+
+    async fn add_closer_cards(&self, scope: Scope, found: &mut Vec<(Early, List)>) -> Result<()> {
+        let clock = self.clock(scope).await?;
         // A long transaction could fail on Cloudflare. The next run takes the others.
         let query = format!(
             "SELECT c.id, substr(coalesce(c.start, c.due), 1, 10) AS day, list.board_id, list.name AS list,
-             list.takes_due {TABLES} WHERE {VISIBLE} AND c.done_at IS NULL AND c.due IS NOT NULL
+             list.takes_due {TABLES} WHERE {VISIBLE} AND {} AND c.done_at IS NULL AND c.due IS NOT NULL
              AND (list.takes_due = 'later' AND substr(coalesce(c.start, c.due), 1, 10) <= ?1
                OR list.takes_due = 'week' AND substr(coalesce(c.start, c.due), 1, 10) <= ?2)
              AND EXISTS (SELECT 1 FROM list other WHERE other.board_id = list.board_id AND other.archived_at IS NULL
                AND (other.takes_due = 'today' AND substr(coalesce(c.start, c.due), 1, 10) <= ?2
                  OR other.takes_due = 'week' AND list.takes_due = 'later'))
-             ORDER BY coalesce(c.start, c.due), c.id LIMIT 100"
+             ORDER BY coalesce(c.start, c.due), c.id LIMIT 100",
+            scope.is("board")
         );
-        let mut found = Vec::new();
         let mut lists = HashMap::new();
         for card in self.db.all::<Early>(sql!(query, clock.week_end, clock.today())).await? {
             if let Entry::Vacant(place) = lists.entry(card.board_id) {
@@ -223,7 +246,7 @@ impl Store {
                 found.push((card, list));
             }
         }
-        Ok(found)
+        Ok(())
     }
 
     pub async fn has_closer_cards(&self) -> Result<bool> {

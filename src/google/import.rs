@@ -7,34 +7,47 @@ use serde_json::Value;
 use super::{
     client::{Client, Service},
     is_hidden, link, moment, period,
-    sync::{ACTOR, short},
+    sync::short,
 };
 use crate::{
     app::App,
     db::sql,
-    error::Result,
-    store::{ImportedCalendar, Occurrence},
+    error::{Error, Result},
+    store::{Actor, ImportedCalendar, Occurrence, Role, Scope},
 };
 
 /// Events that start later than this number of days wait.
 const DAYS: i64 = 30;
 
 /// Compares the calendars with their cards every five minutes, or at once if a card of a series is done.
-pub async fn run(app: &App, client: &Client<'_>, zone: &str, force: bool, requests: &mut u32) -> Result<()> {
-    let claim = "UPDATE google_account SET imported_at = unixepoch() WHERE ? OR imported_at < unixepoch() - 290
-        OR EXISTS (SELECT 1 FROM google_import i JOIN card c ON c.id = i.card_id
-          WHERE i.repeats AND i.occurrence IS NOT NULL AND c.done_at IS NOT NULL) RETURNING id";
-    if app.db.optional::<Value>(sql!(claim, force)).await?.is_none() {
+pub async fn run(
+    app: &App,
+    actor: &Actor,
+    client: &Client<'_>,
+    zone: &str,
+    force: bool,
+    requests: &mut u32,
+) -> Result<()> {
+    let Some(user) = actor.id() else { return Ok(()) };
+    let claim = "UPDATE google_user SET imported_at = unixepoch() WHERE user_id = ?1 AND (?2 OR imported_at < unixepoch() - 290
+        OR EXISTS (SELECT 1 FROM google_event i JOIN card c ON c.id = i.card_id
+          WHERE i.user_id = ?1 AND i.repeats AND i.occurrence IS NOT NULL AND c.done_at IS NOT NULL)) RETURNING user_id";
+    if app.db.optional::<Value>(sql!(claim, user, force)).await?.is_none() {
         return Ok(());
     }
     // The boards of these calendars are deleted.
-    app.db.run(sql!("DELETE FROM google_import WHERE calendar_id NOT IN (SELECT id FROM google_calendar)")).await?;
-    let store = app.store();
-    let clock = store.clock().await?;
+    let gone = "DELETE FROM google_event WHERE user_id = ?1
+        AND calendar_id NOT IN (SELECT id FROM google_source WHERE user_id = ?1)";
+    app.db.run(sql!(gone, user)).await?;
+    let store = app.store(actor);
+    let clock = store.clock(Scope::User(user)).await?;
     let mut found = Vec::new();
     for calendar in store.imported_calendars().await? {
-        if store.board(calendar.board_id).await?.archived {
-            continue;
+        // The person can lose the access to a board of a team.
+        match store.board(calendar.board_id).await {
+            Ok(board) if !board.archived && board.role >= Role::Editor => {}
+            Ok(_) | Err(Error::NotFound) => continue,
+            Err(error) => return Err(error),
         }
         let Some(events) = next_events(client, &calendar, zone, clock.now, requests).await? else { continue };
         if store.import_events(&calendar, &events, &clock, false).await? {
@@ -45,7 +58,7 @@ pub async fn run(app: &App, client: &Client<'_>, zone: &str, force: bool, reques
     if found.is_empty() {
         return Ok(());
     }
-    app.mutate(ACTOR, async |store| {
+    app.mutate(actor, async |store| {
         for (calendar, events) in &found {
             store.import_events(calendar, events, &clock, true).await?;
         }

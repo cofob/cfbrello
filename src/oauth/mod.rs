@@ -1,4 +1,5 @@
-//! An OAuth 2.1 authorization server for MCP clients. The owner approves each client in the browser.
+//! An OAuth 2.1 authorization server for MCP clients. People approve each client in the browser, and it then has
+//! their rights.
 
 mod authorize;
 mod bearer;
@@ -18,11 +19,11 @@ use tower_http::cors::CorsLayer;
 use crate::app::App;
 
 pub use authorize::{connections, consent, decide, disconnect};
-pub use bearer::{Access, is_active, is_app, require_token};
+pub use bearer::{Access, app_user, is_active, require_token};
 
 pub const READ: &str = "read";
 pub const READ_WRITE: &str = "read write";
-/// For the Android app: everything that the owner can do in the browser, but not MCP. It is not in the metadata, because
+/// For the Android app: everything that the person can do in the browser, but not MCP. It is not in the metadata, because
 /// some MCP clients ask for all scopes there.
 pub const APP: &str = "app";
 

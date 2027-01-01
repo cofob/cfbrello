@@ -1,10 +1,25 @@
 use super::*;
 
-const EVENTS: &str = "SELECT a.actor, a.kind, a.data, a.created_at, a.card_id, c.title AS card,
-    coalesce(a.board_id, l.board_id) AS board_id, b.name AS board, m.body AS comment, a.revision, a.id
-  FROM activity a LEFT JOIN card c ON c.id = a.card_id LEFT JOIN list l ON l.id = c.list_id
-  LEFT JOIN board b ON b.id = coalesce(a.board_id, l.board_id)
-  LEFT JOIN comment m ON a.kind IN ('commented', 'comment_edited') AND m.id = a.data ->> 'comment_id'";
+/// Changes with their places, as the viewer sees them.
+fn events(viewer: Viewer) -> String {
+    format!(
+        "SELECT {}, a.kind, a.data, a.created_at, a.card_id, c.title AS card,
+           coalesce(a.board_id, list.board_id) AS board_id, b.name AS board, m.body AS comment, a.revision, a.id
+         FROM activity a LEFT JOIN card c ON c.id = a.card_id LEFT JOIN list ON list.id = c.list_id
+         LEFT JOIN board b ON b.id = coalesce(a.board_id, list.board_id)
+         LEFT JOIN comment m ON a.kind IN ('commented', 'comment_edited') AND m.id = a.data ->> 'comment_id'",
+        viewer.author("a")
+    )
+}
+
+/// The condition for these changes. Some have no place anymore, and only the person who made them sees them.
+fn seen(viewer: Viewer) -> String {
+    let own = match viewer {
+        Viewer::User(id) => format!("OR (a.board_id IS NULL AND a.card_id IS NULL AND a.user_id = {id})"),
+        _ => String::new(),
+    };
+    format!("({} OR a.board_id IN {} {own})", viewer.sees(), viewer.boards())
+}
 
 /// An event and its place in the order of all events.
 #[derive(Deserialize)]
@@ -36,7 +51,9 @@ impl Store {
     pub async fn events(&self, since: Option<&str>, board: Option<i64>, limit: Option<i64>) -> Result<Vec<Event>> {
         let since = since.map(utc).transpose()?;
         let query = format!(
-            "{EVENTS} WHERE (?1 IS NULL OR a.created_at >= ?1) AND (?2 IS NULL OR b.id = ?2) ORDER BY a.id DESC LIMIT ?3"
+            "{} WHERE (?1 IS NULL OR a.created_at >= ?1) AND (?2 IS NULL OR b.id = ?2) AND {} ORDER BY a.id DESC LIMIT ?3",
+            events(self.viewer()),
+            seen(self.viewer())
         );
         self.db.all(sql!(query, since, board, limit.unwrap_or(100).clamp(1, 500))).await
     }
@@ -52,11 +69,13 @@ impl Store {
         let since = since.map(utc).transpose()?;
         let limit = limit.unwrap_or(100).clamp(1, 500) as usize;
         let events = format!(
-            "{EVENTS} JOIN oauth_grant g ON g.id = ?1 WHERE a.grant_id IS NOT ?1 AND CASE
+            "{} JOIN oauth_grant g ON g.id = ?1 WHERE a.grant_id IS NOT ?1 AND CASE
                WHEN ?2 IS NOT NULL THEN a.created_at >= ?2
                WHEN g.seen_revision IS NULL THEN a.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')
                ELSE a.revision > g.seen_revision OR (a.revision = g.seen_revision AND a.id > g.seen_id) END
-             ORDER BY a.revision, a.id LIMIT ?3"
+             AND {} ORDER BY a.revision, a.id LIMIT ?3",
+            events(self.viewer()),
+            seen(self.viewer())
         );
         let last = "SELECT seen_revision, seen_id, (SELECT coalesce(max(revision), 0) FROM change) AS last
             FROM oauth_grant WHERE id = ?";

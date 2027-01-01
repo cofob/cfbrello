@@ -12,7 +12,7 @@ struct Found {
 }
 
 /// The card and the board of a checklist `k`.
-const PLACE: &str = "JOIN card c ON c.id = k.card_id JOIN list l ON l.id = c.list_id";
+const PLACE: &str = "JOIN card c ON c.id = k.card_id JOIN list ON list.id = c.list_id";
 
 pub(super) const COLUMNS: &str = "id, name, (SELECT json_group_array(json_object('id', i.id, 'text', i.text,
   'done', json(CASE WHEN i.done THEN 'true' ELSE 'false' END)) ORDER BY i.position)
@@ -30,7 +30,7 @@ impl Store {
     /// Creates a checklist, or replaces the name and the items of an existing one. Returns its ID.
     pub async fn save_checklist(&self, card: i64, id: Option<i64>, name: &str, items: &[ChecklistItem]) -> Result<i64> {
         let name = super::name(name)?;
-        let board = self.located_card(card).await?.board_id;
+        let board = self.own_card(card, Role::Editor).await?.board_id;
         let known: Vec<i64> = match id {
             Some(id) => {
                 self.write(sql!("UPDATE checklist SET name = ? WHERE id = ?", name, id));
@@ -73,8 +73,12 @@ impl Store {
     }
 
     pub async fn delete_checklist(&self, id: i64) -> Result<()> {
-        let query = format!("SELECT k.card_id, l.board_id, k.name AS text FROM checklist k {PLACE} WHERE k.id = ?");
+        let query = format!(
+            "SELECT k.card_id, list.board_id, k.name AS text FROM checklist k {PLACE} WHERE k.id = ? AND {}",
+            self.viewer().sees()
+        );
         let found: Found = self.db.one(sql!(query, id)).await?;
+        self.require(found.board_id, Role::Editor).await?;
         self.write(sql!("DELETE FROM checklist WHERE id = ?", id));
         self.log_card(found.card_id, found.board_id, "checklist_deleted", json!({ "name": found.text }));
         Ok(())
@@ -83,10 +87,12 @@ impl Store {
     /// Returns the ID of the card.
     pub async fn check_item(&self, id: i64, done: bool) -> Result<i64> {
         let query = format!(
-            "SELECT k.card_id, l.board_id, i.text FROM checklist_item i JOIN checklist k ON k.id = i.checklist_id {PLACE}
-             WHERE i.id = ?"
+            "SELECT k.card_id, list.board_id, i.text FROM checklist_item i JOIN checklist k ON k.id = i.checklist_id {PLACE}
+             WHERE i.id = ? AND {}",
+            self.viewer().sees()
         );
         let found: Found = self.db.one(sql!(query, id)).await?;
+        self.require(found.board_id, Role::Editor).await?;
         self.write(sql!("UPDATE checklist_item SET done = ? WHERE id = ?", done, id));
         let kind = if done { "item_checked" } else { "item_unchecked" };
         self.log_card(found.card_id, found.board_id, kind, json!({ "text": found.text }));

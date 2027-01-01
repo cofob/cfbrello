@@ -77,8 +77,10 @@ impl Store {
 
     /// All reads are one transaction, so they show the same moment.
     async fn read_snapshot(&self, after: Option<i64>) -> Result<(Known, Snapshot)> {
+        let viewer = self.viewer();
+        let (columns, sees) = (cards::columns(viewer), viewer.sees());
         let wanted = format!(
-            "{VISIBLE} AND (?1 IS NULL OR c.id IN
+            "{VISIBLE} AND {sees} AND (?1 IS NULL OR c.id IN
              (SELECT value FROM change, json_each(change.data, '$.cards') WHERE revision > ?1))"
         );
         let part = |columns: &str, table: &str, order: &str| {
@@ -91,23 +93,27 @@ impl Store {
             .db
             .batch(vec![
                 sql!(KNOWN),
-                boards::all(false),
+                boards::all(viewer, false),
                 sql!(format!(
                     "{}, (SELECT json_group_array(c.id ORDER BY {ORDER}) FROM card c
                       WHERE c.list_id = list.id AND c.archived_at IS NULL) AS card_ids
-                     FROM list WHERE archived_at IS NULL
+                     FROM list WHERE archived_at IS NULL AND {sees}
                      AND NOT EXISTS (SELECT 1 FROM board WHERE id = list.board_id AND archived_at IS NOT NULL)
                      ORDER BY position, id",
-                    boards::LIST_COLUMNS
+                    boards::list_columns()
                 )),
-                labels(),
+                labels(viewer),
                 sql!(
-                    format!("SELECT {COLUMNS}, c.description, c.created_at, c.updated_at {TABLES} WHERE {wanted}"),
+                    format!("SELECT {columns}, c.description, c.created_at, c.updated_at {TABLES} WHERE {wanted}"),
                     after
                 ),
                 part(&format!("card_id, {}", checklists::COLUMNS), "checklist", "ORDER BY id"),
                 part("*", "attachment", "ORDER BY id DESC"),
-                part("*", "comment", "ORDER BY id"),
+                part(
+                    &format!("id, card_id, body, {}, created_at, edited_at", viewer.author("comment")),
+                    "comment",
+                    "ORDER BY id",
+                ),
             ])
             .await?
             .into_iter();
@@ -127,6 +133,24 @@ impl Store {
         }
         let snapshot = Snapshot { revision: known.last, full: after.is_none(), boards, lists, labels, cards };
         Ok((known, snapshot))
+    }
+
+    /// The query for all changes after a revision, with the parts that the viewer sees.
+    pub fn changes_query(&self) -> String {
+        let viewer = self.viewer();
+        let me = self.actor.id().unwrap_or(0);
+        format!(
+            "SELECT revision,
+               (SELECT json_group_array(value) FROM json_each(data, '$.boards') WHERE value IN {}) AS boards,
+               (SELECT json_group_array(c.id) FROM json_each(data, '$.cards') JOIN card c ON c.id = value
+                 JOIN list ON list.id = c.list_id WHERE {}) AS cards,
+               (SELECT json_group_array(value) FROM json_each(data, '$.cards')
+                 WHERE value NOT IN (SELECT id FROM card)) AS gone,
+               EXISTS (SELECT 1 FROM json_each(data, '$.users') WHERE value = {me}) AS own
+             FROM change WHERE revision > ? ORDER BY revision",
+            viewer.boards(),
+            viewer.sees()
+        )
     }
 
     /// The row that an earlier request with the same key created.

@@ -37,9 +37,11 @@ impl Store {
         }
         // The index finds the number quickly, but also without the sign.
         let query = format!(
-            "SELECT {COLUMNS}, card_fts.description || char(10) || coalesce(card_fts.comments, '') AS texts
+            "SELECT {}, card_fts.description || char(10) || coalesce(card_fts.comments, '') AS texts
              {TABLES} JOIN card_fts ON card_fts.rowid = c.id
-             WHERE card_fts MATCH ? AND c.id <> ? ORDER BY c.updated_at DESC, c.id DESC"
+             WHERE card_fts MATCH ? AND c.id <> ? AND {} ORDER BY c.updated_at DESC, c.id DESC",
+            columns(self.viewer()),
+            self.viewer().sees()
         );
         let found: Vec<Found> = self.db.all(sql!(query, format!("\"{id}\""), id)).await?;
         let cards = found.into_iter().filter(|found| mentions(&found.texts).any(|mention| mention == id));

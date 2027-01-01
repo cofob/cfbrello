@@ -1,21 +1,28 @@
 //! Tells browsers and MCP clients about changes.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use futures_util::{Stream, stream};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     app::App,
-    db::{json_text, sql},
+    db::{flag, json_text, sql},
     platform::Waiter,
-    store::Change,
+    store::{Actor, Store},
 };
+
+/// The part of a change that somebody can see. Board 0 is the own Inbox, the settings, and the list of boards.
+#[derive(Clone, Debug, Serialize)]
+pub struct Seen {
+    pub boards: BTreeSet<i64>,
+    pub cards: BTreeSet<i64>,
+}
 
 pub enum Event {
     Changed {
         revision: i64,
-        change: Change,
+        change: Seen,
     },
     /// Some changes are not known anymore, so the client must load everything again.
     Lost {
@@ -29,20 +36,50 @@ pub enum Event {
 struct Changed {
     revision: i64,
     #[serde(deserialize_with = "json_text")]
-    data: Change,
+    boards: BTreeSet<i64>,
+    #[serde(deserialize_with = "json_text")]
+    cards: BTreeSet<i64>,
+    /// Cards that do not exist anymore. Nobody can say who saw them.
+    #[serde(deserialize_with = "json_text")]
+    gone: BTreeSet<i64>,
+    #[serde(deserialize_with = "flag")]
+    own: bool,
+}
+
+impl Changed {
+    /// None if this change is not for the person.
+    fn seen(self) -> Option<Seen> {
+        let Self { mut boards, mut cards, mut gone, own, .. } = self;
+        if own {
+            boards.insert(0);
+        }
+        if boards.is_empty() && cards.is_empty() {
+            return None;
+        }
+        cards.append(&mut gone);
+        Some(Seen { boards, cards })
+    }
 }
 
 struct Watcher {
     app: App,
+    store: Store,
     waiter: Waiter,
     revision: i64,
     ready: std::vec::IntoIter<Changed>,
     first: bool,
 }
 
-/// All changes after a revision, or from now on. The stream can end at any time, and then the client asks again.
-pub fn changes(app: &App, after: Option<i64>, lifetime: Duration) -> impl Stream<Item = Event> + Send + use<> {
+/// All changes after a revision, or from now on, as this actor sees them. The stream can end at any time, and then the
+/// client asks again.
+pub fn changes(
+    app: &App,
+    actor: &Actor,
+    after: Option<i64>,
+    lifetime: Duration,
+) -> impl Stream<Item = Event> + Send + use<> {
     let app = app.clone();
+    let store = app.store(actor);
     let start = async move {
         // First the waiter: a change between the two lines must not be lost.
         let waiter = app.signal.wait_for_changes(lifetime);
@@ -50,7 +87,7 @@ pub fn changes(app: &App, after: Option<i64>, lifetime: Duration) -> impl Stream
             Some(revision) => revision,
             None => app.revision().await.unwrap_or_default(),
         };
-        Some(Watcher { app, waiter, revision, ready: Vec::new().into_iter(), first: after.is_some() })
+        Some(Watcher { app, store, waiter, revision, ready: Vec::new().into_iter(), first: after.is_some() })
     };
     stream::unfold(Start::Later(Box::pin(start)), |state| async {
         let mut watcher = match state {
@@ -58,10 +95,15 @@ pub fn changes(app: &App, after: Option<i64>, lifetime: Duration) -> impl Stream
             Start::Now(watcher) => watcher,
         };
         loop {
-            if let Some(Changed { revision, data }) = watcher.ready.next() {
+            while let Some(changed) = watcher.ready.next() {
+                let revision = changed.revision;
                 let lost = revision > watcher.revision + 1;
                 watcher.revision = revision;
-                let event = if lost { Event::Lost { revision } } else { Event::Changed { revision, change: data } };
+                let event = match changed.seen() {
+                    _ if lost => Event::Lost { revision },
+                    Some(change) => Event::Changed { revision, change },
+                    None => continue,
+                };
                 return Some((event, Start::Now(watcher)));
             }
             // With a known revision, there can be changes already.
@@ -69,8 +111,7 @@ pub fn changes(app: &App, after: Option<i64>, lifetime: Duration) -> impl Stream
             if !first && !watcher.waiter.wait().await {
                 return None;
             }
-            let query =
-                sql!("SELECT revision, data FROM change WHERE revision > ? ORDER BY revision", watcher.revision);
+            let query = sql!(watcher.store.changes_query(), watcher.revision);
             watcher.ready = watcher.app.db.all::<Changed>(query).await.ok()?.into_iter();
             if watcher.ready.len() == 0 && !first {
                 return Some((Event::Idle, Start::Now(watcher)));

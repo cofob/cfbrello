@@ -12,7 +12,7 @@ use crate::{
     db::{flag, sql},
     error::Result,
     secret,
-    store::Actor,
+    store::{Actor, Viewer},
 };
 
 /// The approval behind a request of an MCP client.
@@ -65,6 +65,7 @@ fn challenge(app: &App, status: StatusCode, error: &str) -> Response {
 #[derive(Deserialize)]
 struct Found {
     id: i64,
+    user_id: i64,
     name: String,
     scope: String,
     /// The time of the last use changes at most once a minute.
@@ -73,30 +74,32 @@ struct Found {
 }
 
 async fn access(app: &App, hash: &str) -> Result<Option<Access>> {
-    let query = "SELECT g.id, c.name, g.scope, coalesce(g.last_used_at, 0) < unixepoch() - 60 AS stale
+    let query = "SELECT g.id, g.user_id, c.name, g.scope, coalesce(g.last_used_at, 0) < unixepoch() - 60 AS stale
         FROM oauth_token t JOIN oauth_grant g ON g.id = t.grant_id JOIN oauth_client c ON c.id = g.client_id
-        WHERE t.hash = ? AND NOT t.refresh AND t.expires_at > unixepoch() AND g.scope <> ?";
+        JOIN user u ON u.id = g.user_id AND u.disabled_at IS NULL WHERE t.hash = ? AND NOT t.refresh AND t.expires_at > unixepoch() AND g.scope <> ?";
     let Some(found) = app.db.optional::<Found>(sql!(query, hash, APP)).await? else { return Ok(None) };
     if found.stale {
         app.db.run(sql!("UPDATE oauth_grant SET last_used_at = unixepoch() WHERE id = ?", found.id)).await?;
     }
-    let actor = Actor { name: format!("mcp:{}", found.name).into(), grant: Some(found.id) };
+    let name = format!("mcp:{}", found.name).into();
+    let actor = Actor { name, viewer: Viewer::User(found.user_id), grant: Some(found.id) };
     Ok(Some(Access { grant: found.id, actor, write: found.scope == READ_WRITE }))
 }
 
-/// Whether the request has a token of the app. With each use, its time starts again.
-pub async fn is_app(app: &App, headers: &HeaderMap) -> Result<bool> {
+/// The person behind a request with a token of the app. With each use, its time starts again.
+pub async fn app_user(app: &App, headers: &HeaderMap) -> Result<Option<i64>> {
     #[derive(Deserialize)]
     struct Found {
         id: i64,
+        user_id: i64,
         #[serde(deserialize_with = "flag")]
         stale: bool,
     }
-    let Some(hash) = bearer(headers).map(secret::hash) else { return Ok(false) };
-    let query = "SELECT g.id, coalesce(g.last_used_at, 0) < unixepoch() - 60 AS stale
+    let Some(hash) = bearer(headers).map(secret::hash) else { return Ok(None) };
+    let query = "SELECT g.id, g.user_id, coalesce(g.last_used_at, 0) < unixepoch() - 60 AS stale
         FROM oauth_token t JOIN oauth_grant g ON g.id = t.grant_id
-        WHERE t.hash = ? AND t.expires_at > unixepoch() AND g.scope = ?";
-    let Some(found) = app.db.optional::<Found>(sql!(query, hash, APP)).await? else { return Ok(false) };
+        JOIN user u ON u.id = g.user_id AND u.disabled_at IS NULL WHERE t.hash = ? AND t.expires_at > unixepoch() AND g.scope = ?";
+    let Some(found) = app.db.optional::<Found>(sql!(query, hash, APP)).await? else { return Ok(None) };
     if found.stale {
         app.db
             .batch(vec![
@@ -105,12 +108,19 @@ pub async fn is_app(app: &App, headers: &HeaderMap) -> Result<bool> {
             ])
             .await?;
     }
-    Ok(true)
+    Ok(Some(found.user_id))
 }
 
-/// Whether the owner still allows the client. Long streams ask this again.
+/// Whether the person still allows the client. Long streams ask this again.
 pub async fn is_active(app: &App, grant: i64) -> Result<bool> {
     #[derive(Deserialize)]
     struct Id {}
-    Ok(app.db.optional::<Id>(sql!("SELECT id FROM oauth_grant WHERE id = ?", grant)).await?.is_some())
+    Ok(app
+        .db
+        .optional::<Id>(sql!(
+            "SELECT g.id FROM oauth_grant g JOIN user u ON u.id = g.user_id WHERE g.id = ? AND u.disabled_at IS NULL",
+            grant
+        ))
+        .await?
+        .is_some())
 }

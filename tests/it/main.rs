@@ -9,6 +9,7 @@ mod mock_google;
 #[path = "../../examples/mock_oidc.rs"]
 mod mock_oidc;
 mod oauth;
+mod people;
 
 use backend::Backend;
 use reqwest::{Method, RequestBuilder, Response, header, redirect::Policy};
@@ -59,8 +60,12 @@ impl Service {
 
     /// Goes through the identity provider and returns the last answer.
     async fn sign_in(&self, return_to: &str) -> Response {
-        let login = self.http.get(format!("{}/auth/login?return_to={return_to}", self.url)).send().await.unwrap();
-        let provider = self.http.get(location(&login)).send().await.unwrap();
+        self.sign_in_as("owner", &format!("return_to={return_to}")).await
+    }
+
+    async fn sign_in_as(&self, account: &str, query: &str) -> Response {
+        let login = self.http.get(format!("{}/auth/login?{query}", self.url)).send().await.unwrap();
+        let provider = self.http.get(format!("{}&account={account}", location(&login))).send().await.unwrap();
         let request = self.http.get(location(&provider)).header(header::COOKIE, cookie(&login, "cfbrello-login"));
         request.send().await.unwrap()
     }

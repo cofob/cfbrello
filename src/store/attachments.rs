@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::*;
+use super::{cards::TABLES, *};
 
 /// A blob that no row uses yet.
 pub struct NewBlob {
@@ -11,7 +11,11 @@ pub struct NewBlob {
 
 impl Store {
     pub async fn attachment(&self, id: i64) -> Result<Attachment> {
-        self.db.one(sql!("SELECT * FROM attachment WHERE id = ?", id)).await
+        let query = format!(
+            "SELECT * FROM attachment WHERE id = ? AND card_id IN (SELECT c.id {TABLES} WHERE {})",
+            self.viewer().sees()
+        );
+        self.db.one(sql!(query, id)).await
     }
 
     pub(super) async fn attachments(&self, card: i64) -> Result<Vec<Attachment>> {
@@ -20,7 +24,7 @@ impl Store {
 
     /// Adds an attachment for a blob that is already in the storage. Returns its ID.
     pub async fn add_attachment(&self, card: i64, name: &str, blob: &NewBlob) -> Result<i64> {
-        let board = self.located_card(card).await?.board_id;
+        let board = self.own_card(card, Role::Editor).await?.board_id;
         let id = self.next_id("attachment").await?;
         self.write(sql!(
             "INSERT INTO attachment (id, card_id, name, mime, size, blob_key) VALUES (?, ?, ?, ?, ?, ?)",
@@ -43,7 +47,7 @@ impl Store {
 
     pub async fn delete_attachment(&self, id: i64) -> Result<()> {
         let attachment = self.attachment(id).await?;
-        let board = self.located_card(attachment.card_id).await?.board_id;
+        let board = self.own_card(attachment.card_id, Role::Editor).await?.board_id;
         self.write(sql!("DELETE FROM attachment WHERE id = ?", id));
         self.log_card(attachment.card_id, board, "attachment_deleted", json!({ "name": attachment.name }));
         Ok(())

@@ -16,11 +16,11 @@ use crate::{
     db::sql,
     error::{Error, Result, bad},
     secret,
-    store::{Item, Kind, Link, SharedCard},
+    store::{Actor, Item, Kind, Link, SharedCard},
 };
 
-/// The actor of changes that come from Google.
-pub(super) const ACTOR: &str = "google";
+/// The name for changes that come from Google.
+const GOOGLE: &str = "google";
 /// A Worker can send only 50 requests at a time on the Free plan, so the rest waits for the next time.
 const WRITES: u32 = 40;
 /// Length in minutes of an event whose card has no start.
@@ -38,17 +38,19 @@ pub enum Progress {
     More,
 }
 
-/// Synchronizes after a change, and every five minutes. With `force`, at once.
-pub async fn sync(app: &App, mut force: bool) -> Result<Progress> {
+/// Synchronizes the accounts after a change, and every five minutes. With `only`, the account of one person at once.
+pub async fn sync(app: &App, only: Option<i64>) -> Result<Progress> {
     let mut progress = Progress::Nothing;
     if app.config.google.is_none() {
         return Ok(progress);
     }
     let mut writes = WRITES;
+    let mut force = only.is_some();
     // A change that comes during a synchronization starts it again.
     while progress != Progress::More
-        && let Some(account) = claim(app, force).await?
+        && let Some(account) = claim(app, only, force).await?
     {
+        let user = account.user_id;
         let result = run(app, account, std::mem::take(&mut force), &mut writes).await;
         let error = match &result {
             Ok(()) => None,
@@ -57,33 +59,52 @@ pub async fn sync(app: &App, mut force: bool) -> Result<Progress> {
                 Some(error.to_string())
             }
         };
-        let end = "UPDATE google_account SET locked_until = 0, synced_at = unixepoch(), error = ?";
-        app.db.run(sql!(end, error)).await?;
+        let end = "UPDATE google_user SET locked_until = 0, synced_at = unixepoch(), error = ? WHERE user_id = ?";
+        app.db.run(sql!(end, error, user)).await?;
         if result.is_err() {
-            return Ok(Progress::Done);
+            // The problem of one person must not come again at once, and the others must not wait for it.
+            app.db.run(sql!("UPDATE google_user SET revision = (SELECT coalesce(max(revision), 0) FROM change) WHERE user_id = ?", user)).await?;
         }
         progress = if writes == 0 { Progress::More } else { Progress::Done };
     }
     Ok(progress)
 }
 
-/// Only one synchronization can run. After two minutes, it is dead.
-async fn claim(app: &App, force: bool) -> Result<Option<Account>> {
-    let query = "UPDATE google_account SET locked_until = unixepoch() + 120
-        WHERE refresh_token <> '' AND locked_until < unixepoch() AND (? OR synced_at < unixepoch() - 290
-          OR revision < (SELECT max(revision) FROM change)) RETURNING *";
-    app.db.optional(sql!(query, force)).await
+/// Only one synchronization of an account can run. After two minutes, it is dead. The account that waits for the longest
+/// time comes first.
+async fn claim(app: &App, only: Option<i64>, force: bool) -> Result<Option<Account>> {
+    // Changes that concern the person: in the Inbox, on own boards, and of cards that Google has or must get.
+    let changed = "EXISTS (SELECT 1 FROM change c WHERE c.revision > g.revision AND (
+        EXISTS (SELECT 1 FROM json_each(c.data, '$.users') WHERE value = g.user_id)
+        OR EXISTS (SELECT 1 FROM json_each(c.data, '$.boards') JOIN board ON board.id = value
+          WHERE board.owner_id = g.user_id)
+        OR EXISTS (SELECT 1 FROM json_each(c.data, '$.cards') WHERE
+          value IN (SELECT card_id FROM google_card WHERE user_id = g.user_id)
+          OR value IN (SELECT card_id FROM google_event WHERE user_id = g.user_id)
+          OR value IN (SELECT card_id FROM card_assignee WHERE user_id = g.user_id))))";
+    let query = format!(
+        "UPDATE google_user SET locked_until = unixepoch() + 120 WHERE user_id = (
+           SELECT g.user_id FROM google_user g JOIN user u ON u.id = g.user_id
+           WHERE u.disabled_at IS NULL AND (?1 IS NULL OR g.user_id = ?1)
+             AND g.refresh_token <> '' AND g.locked_until < unixepoch()
+             AND (?2 OR g.synced_at < unixepoch() - 290 OR {changed})
+           ORDER BY g.synced_at LIMIT 1) RETURNING *"
+    );
+    app.db.optional(sql!(query, only, force)).await
 }
 
 async fn run(app: &App, mut account: Account, force: bool, writes: &mut u32) -> Result<()> {
     let client = account.client(app).await?;
-    let mut sync = Sync { app, client: &client, account: &mut account, writes };
+    let actor = Actor::part(GOOGLE, account.user_id);
+    let mut sync = Sync { app, client: &client, actor: actor.clone(), account: &mut account, writes };
     sync.pull().await?;
     // A problem with another calendar does not stop the cards.
-    let imported = import::run(app, &client, &sync.account.time_zone, force, sync.writes).await;
+    let imported = import::run(app, &actor, &client, &sync.account.time_zone, force, sync.writes).await;
     let revision = app.revision().await?;
     if sync.push().await? {
-        app.db.run(sql!("UPDATE google_account SET revision = ?", revision)).await?;
+        app.db
+            .run(sql!("UPDATE google_user SET revision = ? WHERE user_id = ?", revision, sync.account.user_id))
+            .await?;
     }
     imported
 }
@@ -158,6 +179,8 @@ pub(super) fn short(title: &str) -> String {
 struct Sync<'a> {
     app: &'a App,
     client: &'a Client<'a>,
+    /// Google, for the person with the account.
+    actor: Actor,
     account: &'a mut Account,
     writes: &'a mut u32,
 }
@@ -168,7 +191,7 @@ impl Sync<'_> {
         let first = self.account.tasks_since.is_none();
         let (events, token) = self.changed_events().await?;
         let (tasks, since) = self.changed_tasks().await?;
-        let links = self.app.store().links().await?;
+        let links = self.app.store(&self.actor).links().await?;
         let by_card: HashMap<_, _> = links.iter().map(|link| (link.card_id, link)).collect();
         let by_remote: HashMap<_, _> = links.iter().map(|link| (link.remote_id.as_str(), link)).collect();
         for remote in events.iter().chain(&tasks) {
@@ -179,17 +202,17 @@ impl Sync<'_> {
                 // The last synchronization created the task and then stopped.
                 if remote.kind == Kind::Task
                     && !by_card.contains_key(&card)
-                    && self.app.store().located_card(card).await.is_ok_and(|card| !card.card.archived)
+                    && self.app.store(&self.actor).located_card(card).await.is_ok_and(|card| !card.card.archived)
                 {
-                    self.app.db.run(remote.link(card, Some(String::new())).save()).await?;
+                    self.app.db.run(remote.link(card, Some(String::new())).save(self.account.user_id)).await?;
                 }
             } else if !first && !is_our_event(remote) && !remote.item.done && !remote.item.title.is_empty() {
                 let link = remote.link(0, None);
-                self.app.mutate(ACTOR, async |store| store.import(&link, &remote.notes).await).await?;
+                self.app.mutate(&self.actor, async |store| store.import(&link, &remote.notes).await).await?;
             }
         }
-        let save = "UPDATE google_account SET events_token = ?, tasks_since = ?";
-        self.app.db.run(sql!(save, token, since)).await
+        let save = "UPDATE google_user SET events_token = ?, tasks_since = ? WHERE user_id = ?";
+        self.app.db.run(sql!(save, token, since, self.account.user_id)).await
     }
 
     async fn apply(&self, link: &Link, remote: &Remote) -> Result<()> {
@@ -209,7 +232,7 @@ impl Sync<'_> {
             return Ok(());
         }
         let new = (!remote.deleted).then_some(&new);
-        self.app.mutate(ACTOR, async |store| store.pull(link, new).await).await
+        self.app.mutate(&self.actor, async |store| store.pull(link, new).await).await
     }
 
     /// The card of a task that we created. Its text ends with the address of the card.
@@ -256,8 +279,10 @@ impl Sync<'_> {
     /// The owner deleted the calendar, so the cards get a new one.
     async fn replace_calendar(&mut self) -> Result<()> {
         self.account.calendar_id = create_calendar(self.client, &self.account.origin, &self.account.time_zone).await?;
-        let save = sql!("UPDATE google_account SET calendar_id = ?", self.account.calendar_id);
-        self.app.db.batch(vec![save, sql!("DELETE FROM google_link WHERE kind = 'event'")]).await.map(drop)
+        let user = self.account.user_id;
+        let save = sql!("UPDATE google_user SET calendar_id = ? WHERE user_id = ?", self.account.calendar_id, user);
+        let forget = sql!("DELETE FROM google_card WHERE kind = 'event' AND user_id = ?", user);
+        self.app.db.batch(vec![save, forget]).await.map(drop)
     }
 
     /// Returns tasks and the time for the next look.
@@ -290,7 +315,7 @@ impl Sync<'_> {
 
     /// Returns false if some cards must wait for the next time.
     async fn push(&mut self) -> Result<bool> {
-        let store = self.app.store();
+        let store = self.app.store(&self.actor);
         let mut links: HashMap<_, _> = store.links().await?.into_iter().map(|link| (link.card_id, link)).collect();
         // One card that Google refuses does not stop the others.
         let mut problem = None;
@@ -308,7 +333,7 @@ impl Sync<'_> {
             if !link.item.done && !self.remove(&link).await? {
                 return Ok(false);
             }
-            self.app.db.run(link.forget()).await?;
+            self.app.db.run(link.forget(self.account.user_id)).await?;
         }
         problem.map_or(Ok(true), bad)
     }
@@ -335,13 +360,13 @@ impl Sync<'_> {
                 };
                 if !answer.is_gone() {
                     answer.good().map_err(refused)?;
-                    self.app.db.run(Link { item: card.item.clone(), notes, ..link }.save()).await?;
+                    self.app.db.run(Link { item: card.item.clone(), notes, ..link }.save(self.account.user_id)).await?;
                     return Ok(true);
                 }
             } else if !self.remove(&link).await? {
                 return Ok(false);
             }
-            self.app.db.run(link.forget()).await?;
+            self.app.db.run(link.forget(self.account.user_id)).await?;
         }
         let Some(kind) = kind else { return Ok(true) };
         let mut body = self.body(kind, &card.item, Some(&text))?;
@@ -359,7 +384,7 @@ impl Sync<'_> {
         let created = answer.good().map_err(refused)?;
         let remote_id = text_of_id(&created)?;
         let link = Link { card_id: card.id, kind, remote_id, item: card.item.clone(), notes: Some(hash) };
-        self.app.db.run(link.save()).await?;
+        self.app.db.run(link.save(self.account.user_id)).await?;
         Ok(true)
     }
 
