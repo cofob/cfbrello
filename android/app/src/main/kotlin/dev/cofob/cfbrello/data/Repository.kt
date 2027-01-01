@@ -198,6 +198,11 @@ class Repository(private val dao: AppDao, private val scope: CoroutineScope, pri
         val before = data.value.base
         val other = before.revision != null && answer.user != null && answer.user.id != (before.user?.id ?: FIRST_PERSON)
         if (other) return restart(new.takeIf { answer.full } ?: AppState().apply(api.get<SyncAnswer>("/sync")))
+        // The cards on this device are from the app before version 0.5.0, which did not know people and files of comments.
+        if (before.revision != null && before.user == null && answer.user != null && !answer.full) {
+            val all = AppState().apply(api.get<SyncAnswer>("/sync")) ?: throw ApiException(0, "The state of the server is not complete")
+            return change { it.copy(base = all).refreshed() }
+        }
         change { it.copy(base = new).refreshed() }
     }
 

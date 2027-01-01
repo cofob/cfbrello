@@ -271,6 +271,34 @@ class RepositoryTest {
     }
 
     @Test
+    fun anUpdateOfTheAppLoadsAllCardsAgain() = runBlocking {
+        val card = card("Before the update")
+        // The server sends this one again anyway, because it changes.
+        val waiting = card("Waits")
+        repository.perform(CreateComment(temporaryId(), card.id, "Mine", "2027-01-01T00:00:00Z"))
+        sync()
+        broken = { Broken.Before }
+        repository.perform(UpdateCard(waiting.id, CardPatch(title = "New title")))
+        repository.flush()
+        scope.cancel()
+        // Version 0.4.0 stored no people.
+        val dao = db.dao()
+        val state = json.decodeFromString<JsonObject>(dao.text("state")!!)
+        dao.save(TextRow("state", JsonObject(state - setOf("user", "people", "members", "teams")).toString()))
+        val old = json.decodeFromString<Card>(dao.cards().single { it.id == card.id }.json)
+        dao.save(listOf(CardRow(card.id, json.encodeToString(old.copy(discussion = old.discussion.map { it.copy(author = null) })))))
+        open()
+        repository.awaitLoaded()
+        assertNull(shown.cards[card.id]!!.discussion.single().author)
+
+        broken = { null }
+        assertEquals(SyncResult.Done, repository.sync())
+        assertSame()
+        assertEquals("New title", shown.cards[waiting.id]!!.title)
+        assertTrue(shown.isMine(shown.cards[card.id]!!.discussion.single()))
+    }
+
+    @Test
     fun typingSendsOnlyTheLastText() {
         val card = card("Typing")
         broken = { Broken.Before }
