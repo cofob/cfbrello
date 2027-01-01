@@ -56,13 +56,13 @@ pub enum Backend {
 
 impl Backend {
     /// Starts a backend with empty data and returns its address.
-    pub async fn start(issuer: &str, google: &str, owner: &str, smtp: &str) -> (String, Self) {
+    pub async fn start(issuer: &str, google: &str, owner: &str, smtp: &str, read_only: bool) -> (String, Self) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}");
         if std::env::var("CFBRELLO_TEST_WORKER").is_ok() {
             drop(listener);
-            return (url.clone(), Self::worker(url, port, issuer, google, owner).await);
+            return (url.clone(), Self::worker(url, port, issuer, google, owner, read_only).await);
         }
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().to_str().unwrap();
@@ -77,13 +77,22 @@ impl Backend {
         let fcm = format!("{google}/fcm");
         let options = options.chain(["--fcm-service-account-file", files[0].to_str().unwrap()]);
         let options = options.chain(["--fcm-app-file", files[1].to_str().unwrap(), "--fcm-api", &fcm]);
-        let app = Options::parse_from(options).open().unwrap();
+        let mut options = Options::parse_from(options);
+        if read_only {
+            drop(options.clone().open().unwrap());
+            rusqlite::Connection::open(dir.path().join("cfbrello.db"))
+                .unwrap()
+                .execute_batch(include_str!("frozen.sql"))
+                .unwrap();
+            options.read_only = true;
+        }
+        let app = options.open().unwrap();
         let server = router(app.clone());
         tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
         (url, Self::Server { app, dir })
     }
 
-    async fn worker(url: String, port: u16, issuer: &str, google: &str, owner: &str) -> Self {
+    async fn worker(url: String, port: u16, issuer: &str, google: &str, owner: &str, read_only: bool) -> Self {
         let (account, app) = firebase(google);
         let variables = json!({
             "CFBRELLO_FCM_SERVICE_ACCOUNT": account,
@@ -96,6 +105,7 @@ impl Backend {
             "CFBRELLO_GOOGLE_CLIENT_SECRET": "secret",
             "CFBRELLO_MAX_UPLOAD_MB": "1",
             "CFBRELLO_MAIL_FROM": "board@example.com",
+            "READ_ONLY": if read_only { "1" } else { "0" },
         });
         let mut process = Command::new("node")
             .args(["cloudflare/test-server.mjs", &port.to_string(), &variables.to_string()])
@@ -125,8 +135,7 @@ impl Backend {
     pub async fn clean_up(&self) {
         match self {
             Self::Server { app, .. } => {
-                app.archive_expired().await.unwrap();
-                app.clean_up().await.unwrap();
+                app.maintain().await;
             }
             Self::Worker { url, .. } => {
                 let answer = reqwest::get(format!("{url}/cdn-cgi/local/scheduled")).await.unwrap();

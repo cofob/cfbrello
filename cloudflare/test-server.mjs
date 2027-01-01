@@ -35,6 +35,10 @@ for (const name of readdirSync(migrations).sort()) {
   const statements = split(readFileSync(join(migrations, name), "utf8"));
   await database.batch(statements.map((statement) => database.prepare(statement)));
 }
+if (variables.READ_ONLY === "1") {
+  const statements = split(readFileSync(join(here, "../tests/it/frozen.sql"), "utf8"));
+  await database.batch(statements.map((statement) => database.prepare(statement)));
+}
 console.log("ready");
 
 // The tests ask for the number of files with a line.

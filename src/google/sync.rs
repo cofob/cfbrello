@@ -41,7 +41,7 @@ pub enum Progress {
 /// Synchronizes the accounts after a change, and every five minutes. With `only`, the account of one person at once.
 pub async fn sync(app: &App, only: Option<i64>) -> Result<Progress> {
     let mut progress = Progress::Nothing;
-    if app.config.google.is_none() {
+    if app.config.google.is_none() || app.db.is_read_only() {
         return Ok(progress);
     }
     let mut writes = WRITES;

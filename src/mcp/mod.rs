@@ -79,6 +79,9 @@ async fn handle(
         Ok(None) => return StatusCode::ACCEPTED.into_response(),
         Err(failure) => return failure.into_response(),
     };
+    if app.db.is_read_only() && request.method == "tools/call" && request.text("name").is_ok_and(is_write_tool) {
+        return Error::ReadOnly.into_response();
+    }
     if request.is_modern() && request.method == "subscriptions/listen" {
         return listen(app, access, request);
     }

@@ -114,6 +114,9 @@ async fn grant(app: &App, headers: &HeaderMap) -> Result<i64> {
 
 /// Wakes the phones of the people who have new notifications.
 pub async fn run(app: &App) -> Result<()> {
+    if app.db.is_read_only() {
+        return Ok(());
+    }
     let Some(push) = &app.config.push else { return Ok(()) };
     let waiting = take_waiting(&app.db).await?;
     if waiting.is_empty() {

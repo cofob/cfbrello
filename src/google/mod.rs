@@ -77,7 +77,9 @@ impl Account {
             Some(tokens) => Ok(Client::new(app, tokens.access_token)),
             None => {
                 let end = "UPDATE google_user SET refresh_token = '', error = ? WHERE refresh_token = ?";
-                app.db.run(sql!(end, REVOKED, self.refresh_token)).await?;
+                if !app.db.is_read_only() {
+                    app.db.run(sql!(end, REVOKED, self.refresh_token)).await?;
+                }
                 bad(REVOKED)
             }
         }

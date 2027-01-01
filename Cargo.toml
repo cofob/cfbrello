@@ -43,9 +43,10 @@ clap = { version = "4", features = ["derive", "env"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "ring", "rustls", "smtp-transport", "tokio1-rustls", "webpki-roots"] }
 object_store = { version = "0.14", default-features = false, features = ["fs", "tokio", "aws-base", "ring", "reqwest"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "json", "form", "http2"] }
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled", "fallible_uint", "hooks"] }
 rust-embed = "8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "time", "sync", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tower-http = { version = "0.7", features = ["compression-br", "compression-gzip", "trace"] }
@@ -61,7 +62,6 @@ worker = { version = "0.10", features = ["d1", "http"] }
 
 [dev-dependencies]
 rmcp = { version = "3.17", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
-tempfile = "3"
 tokio = { version = "1", features = ["process"] }
 
 [profile.release]

@@ -91,7 +91,7 @@ pub async fn require_browser(State(app): State<App>, mut request: Request, next:
     let token = cookie(&app, request.headers(), "session").unwrap_or_default().to_owned();
     let mut response = next.run(request).await;
     // Once a day, the 30 days start again.
-    if session.rest < LIFETIME - DAY {
+    if session.rest < LIFETIME - DAY && !app.db.is_read_only() {
         app.db.run(extend(&token)).await?;
         response.headers_mut().append(header::SET_COOKIE, set_cookie(&app, "session", &token, LIFETIME));
     }
