@@ -6,7 +6,7 @@
   import { api, ApiError } from "../lib/api";
   import { go } from "../lib/router.svelte";
   import { store } from "../lib/store.svelte";
-  import { roles, type Access, type Board, type BoardMember, type PublicAccess, type Team } from "../lib/types";
+  import { roles, type Access, type Board, type BoardMember, type PublicAccess, type Role, type Team } from "../lib/types";
   import InviteForm from "./InviteForm.svelte";
   import Person from "./Person.svelte";
 
@@ -165,13 +165,13 @@
           <section>
             <Stack gap="sm">
               <Heading level={3} size="sm">Add a guest</Heading>
-              <Text size="sm" tone="muted">A guest sees only this board and not the team.</Text>
+              <Text size="sm" tone="muted">A guest sees only this board and not the team. Add somebody with an account, or invite a new person with a link.</Text>
               <form class="invite" onsubmit={addPerson}>
                 <TextField label="Somebody with an account" bind:value={handle} placeholder="@name" autocapitalize="none" autocomplete="off" />
                 <Select label="Role" bind:value={role} options={choices} />
                 <Button type="submit" variant="secondary" disabled={!handle.trim()}>Add</Button>
               </form>
-              <InviteForm board={board.id} />
+              <InviteForm board={board.id} as={role as Role} />
             </Stack>
           </section>
         {/if}

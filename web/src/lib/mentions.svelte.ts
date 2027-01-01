@@ -65,12 +65,13 @@ export function withMentions(source: string, find: (id: number) => Linked | unde
   for (let node = stack.pop(); node; node = stack.pop()) {
     if (!("children" in node) || node.type === "link" || node.type === "linkReference") continue;
     const parent = node as { children: Node[] };
+    // Not the new nodes: they contain the same text again.
+    stack.push(...parent.children);
     parent.children = parent.children.flatMap((child) =>
       child.type === "text"
         ? split(child.value, find).flatMap((part) => (part.type === "text" ? splitPeople(part.value, handles) : part))
         : child,
     );
-    stack.push(...parent.children);
   }
   return tree;
 }

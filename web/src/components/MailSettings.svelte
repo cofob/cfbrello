@@ -35,6 +35,7 @@
 
 <Section>
   <Stack gap="md">
+    <div><Button href="/notifications" variant="secondary" size="sm">All notifications</Button></div>
     <Heading level={2} size="md">Mails</Heading>
     <Text>You see all notifications on the site. They can also come as a mail, some minutes later and several at once.</Text>
     {#if !store.me.mail}

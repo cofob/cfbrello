@@ -36,7 +36,7 @@
     </EmptyState>
   {/if}
   {#each groups as group (group.id)}
-    {#if groups.length > 1}
+    {#if groups.length > 1 || group.id !== "own"}
       <div class="boards__group">
         <Heading level={2} size="md">{#if group.team}<a href={`/team/${group.team.id}`}>{group.name}</a>{:else}{group.name}{/if}</Heading>
         {#if group.team}

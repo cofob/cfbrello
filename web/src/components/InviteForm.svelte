@@ -6,7 +6,8 @@
   import { store } from "../lib/store.svelte";
   import { roles, type Invitation, type Invited, type Role } from "../lib/types";
 
-  let { team, board }: { team?: number; board?: number } = $props();
+  /** With `as`, the form around this one asks for the role. */
+  let { team, board, as }: { team?: number; board?: number; as?: Role } = $props();
 
   let email = $state("");
   let role = $state<string>("editor");
@@ -33,7 +34,7 @@
   async function invite(event: Event) {
     event.preventDefault();
     sending = true;
-    const body = { team_id: team ?? null, board_id: board ?? null, role, email: email.trim() || null };
+    const body = { team_id: team ?? null, board_id: board ?? null, role: as ?? role, email: email.trim() || null };
     const answer = await store.change(() => api.post<Invited>("/invitations", body));
     sending = false;
     if (!answer) return;
@@ -57,8 +58,8 @@
 <Stack gap="md">
   <form class="invite" onsubmit={invite}>
     {#if store.me.mail}<TextField type="email" label="Email (not required)" bind:value={email} placeholder="anna@example.com" />{/if}
-    {#if team || board}<Select label="Role" bind:value={role} options={choices} />{/if}
-    <Button type="submit" loading={sending}>{email.trim() ? "Send an invitation" : "Make a link"}</Button>
+    {#if (team || board) && !as}<Select label="Role" bind:value={role} options={choices} />{/if}
+    <Button type="submit" variant={as ? "secondary" : "primary"} loading={sending}>{email.trim() ? "Send an invitation" : "Make a link"}</Button>
   </form>
   {#if made}
     <Alert tone="success" title={made.mailed ? `The mail to ${made.email} is on its way` : made.email ? "The mail did not go out, but the link works" : "Send this link"}>

@@ -68,8 +68,8 @@
       </IconButton>
       <LabelFilter board={id} />
       {#if isAdmin}<BoardLook {board} />{/if}
-      <button type="button" class="picker picker--people" onclick={() => (sharing = true)}>
-        {#if people.length > 1}<People {people} max={3} />{:else}<Share2 aria-hidden="true" />{/if}Share
+      <button type="button" class="picker picker--people" aria-label="Share" onclick={() => (sharing = true)}>
+        {#if people.length > 1}<People {people} max={3} />{:else}<Share2 aria-hidden="true" />{/if}<span class="picker__text">Share</span>
         {#if board.public}<Globe aria-label="This board is public" />{/if}
       </button>
       {#if !isEditor}<span class="board__role">{board.role === "viewer" ? "Read only" : "Read and comment"}</span>{/if}
