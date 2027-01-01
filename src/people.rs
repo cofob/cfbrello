@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::{
     app::{App, RequestKey},
     error::{Result, bad},
-    secret,
+    notify, secret,
     store::*,
 };
 
@@ -289,6 +289,8 @@ struct Invited {
     invitation: Invitation,
     /// Only this answer has it, because the database knows only its hash.
     url: String,
+    /// A mail with the link went out.
+    mailed: bool,
 }
 
 fn invitation_url(app: &App, token: &str) -> String {
@@ -304,14 +306,17 @@ async fn create_invitation(
     let token = secret::random();
     let id = app.mutate(&actor, async |store| store.create_invitation(&new, &token).await).await?;
     let invitation = app.store(&actor).invitation(id).await?;
-    Ok(Json(Invited { invitation, url: invitation_url(&app, &token) }))
+    let url = invitation_url(&app, &token);
+    let mailed = notify::send_invitation(&app, &invitation, &url).await;
+    Ok(Json(Invited { invitation, url, mailed }))
 }
 
+/// Makes a new link, for example if the first one got lost. It goes only to the person who asks.
 async fn renew_invitation(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Answer<Invited> {
     let token = secret::random();
     app.mutate(&actor, async |store| store.renew_invitation(id, &token).await).await?;
     let invitation = app.store(&actor).invitation(id).await?;
-    Ok(Json(Invited { invitation, url: invitation_url(&app, &token) }))
+    Ok(Json(Invited { invitation, url: invitation_url(&app, &token), mailed: false }))
 }
 
 async fn delete_invitation(State(app): State<App>, actor: Actor, Path(id): Path<i64>) -> Result<StatusCode> {

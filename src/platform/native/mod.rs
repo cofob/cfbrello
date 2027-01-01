@@ -3,6 +3,7 @@
 mod blobs;
 mod database;
 mod http;
+mod mail;
 
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 pub use blobs::{Blobs, S3};
 pub use database::Database;
 pub use http::Http;
+pub use mail::Mailer;
 
 pub fn log_error(message: impl std::fmt::Display) {
     tracing::error!("{message}");

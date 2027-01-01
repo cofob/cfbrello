@@ -11,9 +11,11 @@ mod fetch;
 mod files;
 pub mod google;
 mod mcp;
+pub mod notify;
 mod oauth;
 mod people;
 pub mod platform;
+mod public;
 mod secret;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod server;
@@ -38,7 +40,11 @@ media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none
 /// All routes without the frontend.
 pub fn routes(app: App) -> Router {
     let user = middleware::from_fn_with_state(app.clone(), auth::require_user);
-    let api = api::router().merge(people::router()).fallback(|| async { error::Error::NotFound }).layer(user.clone());
+    let api = api::router()
+        .merge(people::router())
+        .merge(notify::router())
+        .fallback(|| async { error::Error::NotFound })
+        .layer(user.clone());
     let google = google::router().route_layer(user.clone());
     let files = Router::new()
         .route("/api/cards/{id}/attachments", post(files::upload).layer(DefaultBodyLimit::disable()))
@@ -60,6 +66,8 @@ pub fn routes(app: App) -> Router {
         .merge(oauth::router())
         .merge(files)
         .merge(people::public_router())
+        .merge(notify::public_router())
+        .merge(public::router())
         .merge(google)
         .merge(mcp::router(&app))
         .route("/healthz", get(|| async { "ok" }))

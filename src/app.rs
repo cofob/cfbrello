@@ -11,7 +11,7 @@ use crate::{
     config::Config,
     db::{Db, sql},
     error::{Error, Result, bad},
-    platform::{Blobs, Cache, Http, Signal},
+    platform::{Blobs, Cache, Http, Mailer, Signal},
     secret,
     store::{Actor, Attachment, Image, NewBlob, Store},
 };
@@ -27,6 +27,8 @@ pub struct State {
     pub http: Http,
     pub cache: Cache,
     pub signal: Signal,
+    /// None if the configuration has nothing for mails.
+    pub mailer: Option<Mailer>,
 }
 
 #[derive(Clone)]
@@ -226,6 +228,10 @@ impl App {
                 AND NOT EXISTS (SELECT 1 FROM oauth_grant WHERE client_id = oauth_client.id)"
             ),
             sql!("DELETE FROM request WHERE created_at < unixepoch() - 30 * 86400"),
+            sql!("DELETE FROM invitation WHERE expires_at < unixepoch() AND created_at < unixepoch() - 86400"),
+            // A mail is only for news, also if the mails were off for some time.
+            sql!("UPDATE notification SET mail_after = NULL WHERE mail_after < unixepoch() - 86400"),
+            sql!("DELETE FROM notification WHERE created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-90 days')"),
             // The newest revision stays, because the next one follows it. An app that was offline asks for the others.
             sql!(
                 "DELETE FROM change WHERE created_at < unixepoch() - 7 * 86400

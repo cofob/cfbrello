@@ -179,7 +179,7 @@ async fn readers_cannot_write() {
     for version in [ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25] {
         let client = connect(&service, false, version).await;
         let tools = client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 12);
         let new = json!({ "list_id": 1, "title": "x" }).as_object().unwrap().clone();
         assert!(client.call_tool(CallToolRequestParams::new("create_card").with_arguments(new)).await.is_err());
         assert_eq!(ok(&client, "list_boards", json!({})).await["inbox"]["cards"], json!([]));
@@ -289,4 +289,108 @@ async fn each_connection_reads_its_own_updates() {
     assert_eq!(read(&first, since).await, (vec!["card_deleted".to_owned()], true));
     assert_eq!(read(&first, json!({})).await.0.len(), 3);
     assert_eq!(call(&first, "read_updates", json!({ "since": "yesterday" })).await.is_error, Some(true));
+}
+
+/// Each tool that changes something, with the weakest role that can use it.
+fn write_tools(
+    list: &Value,
+    card: &Value,
+    item: &Value,
+    comment: &Value,
+    board: i64,
+) -> Vec<(&'static str, Value, usize)> {
+    vec![
+        ("create_board", json!({ "name": "B" }), 0),
+        ("copy_board", json!({ "board_id": board, "name": "B" }), 1),
+        ("update_board", json!({ "board_id": board, "name": "B" }), 4),
+        ("create_list", json!({ "board_id": board, "name": "L" }), 3),
+        ("update_list", json!({ "list_id": list, "name": "L" }), 3),
+        ("create_card", json!({ "list_id": list, "title": "C" }), 3),
+        ("update_card", json!({ "card_id": card, "title": "C" }), 3),
+        ("move_card", json!({ "card_id": card, "list_id": list }), 3),
+        ("create_cards", json!({ "cards": [{ "list_id": list, "title": "C" }] }), 3),
+        ("update_cards", json!({ "cards": [{ "card_id": card, "title": "C" }] }), 3),
+        ("move_cards", json!({ "card_ids": [card], "list_id": list }), 3),
+        ("copy_card", json!({ "card_id": card }), 3),
+        ("set_checklist", json!({ "card_id": card, "name": "L", "items": [] }), 3),
+        ("check_item", json!({ "item_id": item, "done": true }), 3),
+        ("save_label", json!({ "name": "L", "color": "red" }), 0),
+        ("watch_card", json!({ "card_id": card, "watch": true }), 1),
+        ("mark_notifications_read", json!({}), 0),
+        ("add_comment", json!({ "card_id": card, "body": "Hi" }), 2),
+        // The comment is from the owner.
+        ("update_comment", json!({ "comment_id": comment, "body": "Hi" }), 5),
+        ("add_attachment", json!({ "card_id": card, "name": "a.txt", "data": "YQ==" }), 3),
+        ("create_upload_url", json!({ "card_id": card, "name": "a.txt" }), 3),
+    ]
+}
+
+#[tokio::test]
+async fn agents_have_the_rights_of_their_person() {
+    let mut service = Service::start().await;
+    let team = service.team("Band").await;
+    let (board, list) = service.team_board(team).await;
+    let card = service.post("/api/cards", json!({ "list_id": list, "title": "Song" })).await["id"].clone();
+    let items = json!({ "name": "L", "items": [{ "text": "a" }] });
+    let item = service.post(&format!("/api/cards/{card}/checklists"), items).await["items"][0]["id"].clone();
+    let comment = service.post(&format!("/api/cards/{card}/comments"), json!({ "body": "Hi" })).await["id"].clone();
+    let secret = service.card("Secret").await;
+    let mut cookies = vec![service.join("stranger", json!({})).await.cookie];
+    for role in ["viewer", "commenter", "editor", "admin"] {
+        cookies.push(service.join(role, json!({ "board_id": board, "role": role })).await.cookie);
+    }
+    let owner = service.cookie.clone();
+    for (role, cookie) in cookies.into_iter().enumerate() {
+        service.cookie = cookie;
+        let client = connect(&service, true, ProtocolVersion::V_2025_11_25).await;
+        let tools = write_tools(&json!(list), &card, &item, &comment, board);
+        if role == 0 {
+            let writes = client.list_all_tools().await.unwrap().into_iter();
+            let writes = writes.filter(|tool| tool.annotations.as_ref().unwrap().read_only_hint != Some(true));
+            let mut names: Vec<_> = writes.map(|tool| tool.name.to_string()).collect();
+            let mut tested: Vec<_> = tools.iter().map(|(name, ..)| name.to_string()).collect();
+            names.sort();
+            tested.sort();
+            assert_eq!(names, tested);
+        }
+        for (name, arguments, need) in tools {
+            let failed = call(&client, name, arguments).await.is_error == Some(true);
+            assert_eq!(failed, role < need, "{name} with role {role}");
+        }
+        for name in ["list_boards", "search_cards", "list_archive", "list_changes", "read_updates", "list_due_cards"] {
+            let text = ok(&client, name, json!({})).await.to_string();
+            assert!(!text.contains("Secret"), "{name}: {text}");
+            assert!(role > 0 || !text.contains("Band") && !text.contains("Song"), "{name}: {text}");
+        }
+        assert_eq!(call(&client, "get_card", json!({ "card_id": secret })).await.is_error, Some(true));
+        client.cancel().await.unwrap();
+    }
+    service.cookie = owner;
+}
+
+#[tokio::test]
+async fn agents_work_with_people() {
+    let mut service = Service::start().await;
+    let team = service.team("Band").await;
+    let (_, list) = service.team_board(team).await;
+    let anna = service.join("anna", json!({ "team_id": team })).await;
+    let (anna_id, cookie) = (anna.id().await, anna.cookie);
+    let client = connect(&service, true, ProtocolVersion::V_2025_11_25).await;
+    let teams = ok(&client, "list_teams", json!({})).await;
+    assert_eq!(teams["teams"][0]["members"].as_array().unwrap().len(), 2);
+    let new = json!({ "list_id": list, "title": "Song", "assignee_ids": [anna_id] });
+    let card = ok(&client, "create_card", new).await;
+    assert_eq!(card["assignees"][0]["handle"], "anna");
+    assert_eq!(ok(&client, "search_cards", json!({ "assignee_id": anna_id })).await["cards"][0]["id"], card["id"]);
+    client.cancel().await.unwrap();
+
+    service.cookie = cookie;
+    let client = connect(&service, true, ProtocolVersion::V_2025_11_25).await;
+    let notices = ok(&client, "list_notifications", json!({})).await;
+    assert_eq!((&notices["notifications"][0]["kind"], &notices["unread"]), (&json!("assigned"), &json!(1)));
+    // The agent of another person has its own name and that of the person.
+    let history = ok(&client, "get_card", json!({ "card_id": card["id"] })).await["history"].clone();
+    assert_eq!((&history[0]["actor"], &history[0]["author"]["handle"]), (&json!("mcp:Test"), &json!("owner")));
+    assert_eq!(ok(&client, "mark_notifications_read", json!({})).await["unread"], 0);
+    client.cancel().await.unwrap();
 }

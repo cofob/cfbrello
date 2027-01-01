@@ -28,7 +28,7 @@ pub enum Backend {
 
 impl Backend {
     /// Starts a backend with empty data and returns its address.
-    pub async fn start(issuer: &str, google: &str, owner: &str) -> (String, Self) {
+    pub async fn start(issuer: &str, google: &str, owner: &str, smtp: &str) -> (String, Self) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}");
@@ -41,6 +41,7 @@ impl Backend {
         let options = ["cfbrello", "--public-url", &url, "--oidc-issuer", issuer, "--owner-sub", owner];
         let options = options.into_iter().chain(["--max-upload-mb=1", "--data-dir", data]);
         let options = options.chain(["--google-client-id=id", "--google-client-secret=secret", "--google-api", google]);
+        let options = options.chain(["--smtp-url", smtp, "--mail-from", "cfbrello <board@example.com>"]);
         let app = Options::parse_from(options).open().unwrap();
         let server = router(app.clone());
         tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });

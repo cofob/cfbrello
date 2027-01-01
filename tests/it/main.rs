@@ -8,8 +8,10 @@ mod mcp;
 mod mock_google;
 #[path = "../../examples/mock_oidc.rs"]
 mod mock_oidc;
+mod notices;
 mod oauth;
 mod people;
+mod smtp;
 
 use backend::Backend;
 use reqwest::{Method, RequestBuilder, Response, header, redirect::Policy};
@@ -22,6 +24,7 @@ struct Service {
     backend: Backend,
     http: reqwest::Client,
     cookie: String,
+    mails: smtp::Mails,
 }
 
 impl Service {
@@ -52,10 +55,14 @@ impl Service {
         let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", provider.local_addr().unwrap());
         tokio::spawn(mock_oidc::serve(provider));
-        let (url, backend) = Backend::start(&issuer, &google_api, owner).await;
+        let mails = smtp::Mails::default();
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let smtp = format!("smtp://{}", server.local_addr().unwrap());
+        tokio::spawn(mails.clone().serve(server));
+        let (url, backend) = Backend::start(&issuer, &google_api, owner, &smtp).await;
         cfbrello::server::set_up_tls();
         let http = reqwest::Client::builder().redirect(Policy::none()).build().unwrap();
-        (Self { url, backend, http, cookie: String::new() }, google)
+        (Self { url, backend, http, cookie: String::new(), mails }, google)
     }
 
     /// Goes through the identity provider and returns the last answer.

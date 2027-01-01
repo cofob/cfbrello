@@ -62,11 +62,17 @@ fn is_safe_inline(mime: &str) -> bool {
 }
 
 /// What a download needs to know about a file.
-struct Stored {
+pub struct Stored {
     name: String,
     mime: String,
     size: i64,
     blob_key: String,
+}
+
+impl From<Image> for Stored {
+    fn from(Image { name, mime, size, blob_key, .. }: Image) -> Self {
+        Self { name, mime, size, blob_key }
+    }
 }
 
 impl From<Attachment> for Stored {
@@ -90,11 +96,11 @@ pub async fn download_image(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let Image { name, mime, size, blob_key, .. } = app.store(&actor).image(id).await?;
-    send(&app, Stored { name, mime, size, blob_key }, &headers).await
+    let image = app.store(&actor).image(id).await?;
+    send(&app, image.into(), &headers).await
 }
 
-async fn send(app: &App, file: Stored, headers: &HeaderMap) -> Result<Response> {
+pub async fn send(app: &App, file: Stored, headers: &HeaderMap) -> Result<Response> {
     let size = file.size as u64;
     let range = headers.get(header::RANGE).and_then(|range| parse_range(range.to_str().ok()?, size));
     if range.as_ref().is_some_and(|range| range.is_empty()) {

@@ -21,7 +21,7 @@ use crate::{
     app::{App, RequestKey},
     error::Result,
     events::{self, changes},
-    oauth,
+    notify, oauth,
     store::*,
 };
 
@@ -65,6 +65,12 @@ pub fn router() -> Router<App> {
 #[derive(Serialize)]
 struct Me {
     user: User,
+    /// Notifications that the person did not read.
+    unread: i64,
+    /// The server can send mails.
+    mail: bool,
+    /// The administrators allow public boards.
+    public_boards: bool,
     mcp_url: String,
     max_upload: u64,
     preferences: Preferences,
@@ -76,7 +82,17 @@ async fn me(State(app): State<App>, actor: Actor) -> Answer<Me> {
     let revision = app.revision().await?;
     let store = app.store(&actor);
     let (user, preferences) = (store.user().await?, store.preferences().await?);
-    Ok(Json(Me { user, mcp_url: app.config.mcp_url(), max_upload: app.config.max_upload(), preferences, revision }))
+    let (unread, settings) = (store.unread().await?, store.settings().await?);
+    Ok(Json(Me {
+        user,
+        unread,
+        mail: notify::is_available(&app),
+        public_boards: settings.public_boards,
+        mcp_url: app.config.mcp_url(),
+        max_upload: app.config.max_upload(),
+        preferences,
+        revision,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -86,6 +102,9 @@ struct SyncQuery {
 
 #[derive(Serialize)]
 struct Sync {
+    unread: i64,
+    mail: bool,
+    public_boards: bool,
     /// If another person is signed in now, the app forgets everything that it has.
     user: User,
     teams: Vec<Team>,
@@ -101,6 +120,9 @@ struct Sync {
 async fn sync(State(app): State<App>, actor: Actor, Query(query): Query<SyncQuery>) -> Answer<Sync> {
     let store = app.store(&actor);
     Ok(Json(Sync {
+        unread: store.unread().await?,
+        mail: notify::is_available(&app),
+        public_boards: store.settings().await?.public_boards,
         user: store.user().await?,
         teams: store.teams().await?,
         people: store.people().await?,

@@ -3,6 +3,7 @@
 mod blobs;
 mod database;
 mod http;
+mod mail;
 
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use worker::{Delay, Env, send::SendFuture};
 pub use blobs::Blobs;
 pub use database::Database;
 pub use http::Http;
+pub use mail::Mailer;
 
 /// Time between two looks at the database.
 const INTERVAL: Duration = Duration::from_secs(2);

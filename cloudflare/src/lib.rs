@@ -5,8 +5,8 @@ use cfbrello::{
     app::{App, State},
     config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google},
     db::Db,
-    google,
-    platform::{Blobs, Cache, Database, Http, Signal},
+    google, notify,
+    platform::{Blobs, Cache, Database, Http, Mailer, Signal},
     routes, with_headers,
 };
 use tower_service::Service;
@@ -41,7 +41,7 @@ async fn sync_google(app: App) {
     }
 }
 
-/// Archives old cards, sorts cards by date, deletes old rows and files, and looks for changes in Google.
+/// Archives old cards, sorts cards by date, sends mails, deletes old rows and files, and looks for changes in Google.
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _context: ScheduleContext) {
     let result = match open(env, "https://localhost") {
@@ -51,6 +51,9 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _context: ScheduleContext) 
             }
             if let Err(error) = app.sort_by_date().await {
                 console_error!("sorting of cards by date failed: {error:?}");
+            }
+            if let Err(error) = notify::run(&app).await {
+                console_error!("sending of notifications failed: {error:?}");
             }
             sync_google(app.clone()).await;
             app.clean_up().await.map_err(|error| format!("{error:?}"))
@@ -82,6 +85,7 @@ fn open(env: Env, origin: &str) -> Result<App> {
         db: Db::new(Database::new(env.clone())),
         blobs: Blobs::new(env.clone()),
         http: Http,
+        mailer: var("CFBRELLO_MAIL_FROM").and_then(|from| Mailer::new(env.clone(), from)),
         cache: Cache::new(env),
         signal: Signal,
     }))

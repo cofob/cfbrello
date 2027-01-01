@@ -103,6 +103,21 @@ impl Store {
         self.own_card(id, Role::Editor).await.map(drop)
     }
 
+    /// For everybody on the internet, the archive is not there.
+    pub async fn check_visible(&self, id: i64) -> Result<()> {
+        let query = format!("SELECT c.id {TABLES} WHERE {VISIBLE} AND {} AND c.id = ?", self.viewer().sees());
+        self.db.one::<Id>(sql!(query, id)).await.map(drop)
+    }
+
+    /// The covers of all cards that the viewer sees.
+    pub async fn covers(&self) -> Result<Vec<Attachment>> {
+        let query = format!(
+            "SELECT * FROM attachment WHERE id IN (SELECT c.cover_attachment_id {TABLES} WHERE {VISIBLE} AND {})",
+            self.viewer().sees()
+        );
+        self.db.all(sql!(query)).await
+    }
+
     pub(super) async fn cards_of(&self, list: i64) -> Result<Vec<Card>> {
         let list = self.viewer().is_list("c.list_id", list);
         let cards = self.select_cards();
@@ -328,6 +343,7 @@ impl Store {
                 .all(sql!(format!("{} WHERE card_id = ? ORDER BY id", comments(self.viewer())), id))
                 .await?,
             mentioned_in: self.mentioned_in(id).await?,
+            watching: self.is_watching(id).await?,
             history: self.db.all(sql!(history, id)).await?,
         })
     }
@@ -368,6 +384,12 @@ impl Store {
             self.set_labels(id, labels);
         }
         self.log_card(id, list.board_id, "created", json!({ "list": list.name }));
+        if let Some(people) = &new.fields.assignee_ids {
+            self.set_assignees(id, list.board_id, &[], people).await?;
+        }
+        if let Some(description) = &new.fields.description {
+            self.notify_description(id, list.board_id, description, "").await?;
+        }
         self.apply_rules(id, false, &list);
         Ok(id)
     }
@@ -427,6 +449,7 @@ impl Store {
             if texts.description != *description {
                 self.write(sql!("UPDATE card SET description = ? WHERE id = ?", description, id));
                 self.log_card(id, board, "described", json!({}));
+                self.notify_description(id, board, description, &texts.description).await?;
             }
         }
         let period = Period::of(&old).change(patch.start.as_deref(), patch.due.as_deref())?;
@@ -453,6 +476,9 @@ impl Store {
             if from.iter().any(|id| !labels.contains(id)) || labels.iter().any(|id| !from.contains(id)) {
                 self.log_card(id, board, "labels_changed", json!({ "from": names(&from), "to": names(labels) }));
             }
+        }
+        if let Some(people) = &patch.assignee_ids {
+            self.set_assignees(id, board, &old.assignees, people).await?;
         }
         if let Some(done) = patch.done.filter(|&done| done != old.done) {
             self.set_done(id, board, done, None);
@@ -645,6 +671,7 @@ impl Store {
             self.actor.id()
         ));
         self.log_card(card, board, "commented", json!({ "comment_id": id }));
+        self.notify_comment(card, board, body, None).await?;
         Ok(id)
     }
 
@@ -660,6 +687,7 @@ impl Store {
         }
         self.write(sql!(format!("UPDATE comment SET body = ?, edited_at = {NOW} WHERE id = ?"), body, id));
         self.log_card(place.card_id, place.board_id, "comment_edited", json!({ "comment_id": id }));
+        self.notify_comment(place.card_id, place.board_id, body, Some(&comment.body)).await?;
         Ok(())
     }
 

@@ -97,6 +97,7 @@ impl Store {
             start: start.clone(),
             due: due.clone(),
             label_ids: None,
+            assignee_ids: None,
         };
         let new = NewCard { list_id: INBOX, title: title.clone(), top: false, fields };
         let card_id = self.create_card(&new).await?;
@@ -269,6 +270,7 @@ impl Store {
             due: period.due,
             start: period.start,
             label_ids: calendar.label_id.map(|label| vec![label]),
+            assignee_ids: None,
         };
         let card_id = self.create_card(&NewCard { list_id, title: event.title.clone(), top: false, fields }).await?;
         self.write(sql!(

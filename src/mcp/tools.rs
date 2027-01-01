@@ -10,7 +10,7 @@ use super::resources;
 use crate::{
     app::{App, RequestKey},
     error::{Error, Result, bad},
-    fetch, files,
+    fetch, files, notify,
     store::*,
 };
 
@@ -233,6 +233,14 @@ object!(LabelChange {
     /// Team whose boards use the new label. Leave it out for a label of your own boards and the Inbox.
     team_id: Option<i64>,
 });
+object!(NotificationsFilter {
+    /// Also those that the person read already.
+    #[serde(default)]
+    include_read: bool,
+    /// Only older ones than this ID, for the next page.
+    before_id: Option<i64>,
+});
+object!(CardWatch { card_id: i64, watch: bool });
 object!(NewComment {
     card_id: i64,
     /// Markdown.
@@ -289,6 +297,15 @@ struct Hits {
 }
 
 #[derive(Serialize, JsonSchema)]
+struct Teams {
+    /// You.
+    me: Person,
+    teams: Vec<Team>,
+    /// Everybody whom you meet in teams and on boards, also guests.
+    people: Vec<Person>,
+}
+
+#[derive(Serialize, JsonSchema)]
 struct Labels {
     labels: Vec<Label>,
 }
@@ -332,7 +349,7 @@ macro_rules! tools {
 }
 
 tools! {
-    /// Lists all boards, and the Inbox with its cards.
+    /// Lists the boards of the person and of their teams with the own role, and the Inbox with its cards.
     read list_boards("List boards") = |call, _input: Nothing| -> Boards {
         let store = call.app.store(&call.actor);
         Ok(Boards { boards: store.boards(false).await?, inbox: store.inbox().await? })
@@ -364,13 +381,13 @@ tools! {
         })
     }
 
-    /// Lists what the owner and MCP clients changed on the boards and cards, the newest first.
+    /// Lists what people and MCP clients changed on the boards and cards, the newest first.
     read list_changes("List changes") = |call, input: ChangesFilter| -> Changes {
         let changes = call.app.store(&call.actor).events(input.since.as_deref(), input.board_id, input.limit).await?;
         Ok(Changes { changes })
     }
 
-    /// Reads what is new since the last call of this tool, the oldest first: what the owner, other MCP clients, Google, and
+    /// Reads what is new since the last call of this tool, the oldest first: what people, other MCP clients, Google, and
     /// automations changed, with new comments, but not your own changes. Each connection has its own position. The first
     /// call returns the last 7 days. With `since`, it starts from that time, and later calls continue from there. If
     /// `more` is true, call it again for the rest.
@@ -385,7 +402,20 @@ tools! {
         Ok(Cards { cards: store.due_cards(input.from.as_deref(), input.to.as_deref(), input.include_done, input.only_own).await? })
     }
 
-    /// Lists the labels. All boards share them.
+    /// Lists the teams of the person with their members, and the IDs and handles of people. `@handle` in a description or
+    /// a comment tells a person about it.
+    read list_teams("List teams and people") = |call, _input: Nothing| -> Teams {
+        let store = call.app.store(&call.actor);
+        let User { id, name, handle, .. } = store.user().await?;
+        Ok(Teams { me: Person { id, name, handle }, teams: store.teams().await?, people: store.people().await? })
+    }
+
+    /// Lists the notifications of the person, the newest first: new tasks, mentions, and comments of other people.
+    read list_notifications("List notifications") = |call, input: NotificationsFilter| -> Notifications {
+        call.app.store(&call.actor).notifications(input.before_id, !input.include_read, 50).await
+    }
+
+    /// Lists the labels. Labels without a team are for the Inbox and the own boards, the others for boards of their team.
     read list_labels("List labels") = |call, _input: Nothing| -> Labels {
         Ok(Labels { labels: call.app.store(&call.actor).labels().await? })
     }
@@ -539,6 +569,18 @@ tools! {
     /// Creates a label, or changes the name and color of an existing one on all cards.
     write save_label("Save label") = |call, new: LabelChange| -> Label {
         call.app.mutate(&call.actor, async |store| store.save_label(new.label_id, &new.name, new.color, new.team_id).await).await
+    }
+
+    /// Starts or stops the notifications about new comments on a card.
+    write watch_card("Watch card", idempotent) = |call, input: CardWatch| -> CardDetails {
+        call.app.mutate(&call.actor, async |store| store.watch(input.card_id, input.watch).await).await?;
+        call.app.store(&call.actor).card(input.card_id).await
+    }
+
+    /// Marks notifications as read: some of them, all about one card, or all.
+    write mark_notifications_read("Mark notifications as read", idempotent) = |call, which: Which| -> Notifications {
+        notify::read(&call.app, &call.actor, &which).await?;
+        call.app.store(&call.actor).notifications(None, true, 50).await
     }
 
     /// Adds a comment to a card.

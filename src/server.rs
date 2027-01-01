@@ -17,11 +17,12 @@ use crate::{
     config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google},
     db::Db,
     google::{self, Progress},
-    platform::{Blobs, Cache, Database, Http, S3, Signal},
+    notify,
+    platform::{Blobs, Cache, Database, Http, Mailer, S3, Signal},
     routes, with_headers,
 };
 
-/// A kanban board for one person. The environment variables are the usual way to configure it.
+/// A kanban board for you and your teams. The environment variables are the usual way to configure it.
 #[derive(Clone, Debug, Parser)]
 #[command(version)]
 pub struct Options {
@@ -43,7 +44,8 @@ pub struct Options {
     pub oidc_client_secret: Option<String>,
     #[arg(long, env = "CFBRELLO_OIDC_CLIENT_SECRET_FILE")]
     pub oidc_client_secret_file: Option<PathBuf>,
-    /// The `sub` claim of the only account that can sign in. The sign-in page of another account shows its value.
+    /// The `sub` claim of the first administrator, who invites the others. The sign-in page of an account without
+    /// access shows its value.
     #[arg(long, env = "CFBRELLO_OWNER_SUB")]
     pub owner_sub: Option<String>,
 
@@ -57,6 +59,20 @@ pub struct Options {
     /// Another server in place of Google, for tests.
     #[arg(long, env = "CFBRELLO_GOOGLE_API", hide = true)]
     pub google_api: Option<String>,
+
+    /// Server for mails: smtps://host for TLS, or smtp://host:587?tls=required for STARTTLS. Without it, people see
+    /// notifications only on the site.
+    #[arg(long, env = "CFBRELLO_SMTP_URL", requires = "mail_from")]
+    pub smtp_url: Option<String>,
+    #[arg(long, env = "CFBRELLO_SMTP_USER")]
+    pub smtp_user: Option<String>,
+    #[arg(long, env = "CFBRELLO_SMTP_PASSWORD", hide_env_values = true)]
+    pub smtp_password: Option<String>,
+    #[arg(long, env = "CFBRELLO_SMTP_PASSWORD_FILE")]
+    pub smtp_password_file: Option<PathBuf>,
+    /// Sender of the mails, for example "cfbrello <board@example.com>"
+    #[arg(long, env = "CFBRELLO_MAIL_FROM")]
+    pub mail_from: Option<String>,
 
     /// Stores attachments in this S3 bucket, not in the data directory.
     #[arg(long, env = "CFBRELLO_S3_BUCKET")]
@@ -89,6 +105,16 @@ impl Options {
                     .context("the S3 secret access key is missing")?,
             })?,
         };
+        let mailer = match (&self.smtp_url, &self.mail_from) {
+            (Some(url), Some(from)) => {
+                let password = secret(self.smtp_password, self.smtp_password_file)?;
+                Some(
+                    Mailer::new(url, from, self.smtp_user, password)
+                        .context("the configuration of the mails is wrong")?,
+                )
+            }
+            _ => None,
+        };
         let config = Config {
             public_url: self.public_url,
             max_upload_mb: self.max_upload_mb,
@@ -110,6 +136,7 @@ impl Options {
             http: Http::new()?,
             cache: Cache,
             signal: Signal::default(),
+            mailer,
         }))
     }
 }
@@ -151,6 +178,9 @@ pub async fn clean_up(app: App) {
         }
         if let Err(error) = app.sort_by_date().await {
             tracing::warn!("sorting of cards by date failed: {error:?}");
+        }
+        if let Err(error) = notify::run(&app).await {
+            tracing::warn!("sending of notifications failed: {error:?}");
         }
         if let Err(error) = app.clean_up().await {
             tracing::warn!("clean-up failed: {error:?}");

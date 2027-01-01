@@ -73,7 +73,7 @@ pub struct Person {
     pub handle: String,
 }
 
-fn maybe_json<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+pub(super) fn maybe_json<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     match Option::<String>::deserialize(deserializer)? {
@@ -234,6 +234,8 @@ pub struct CardDetails {
     pub discussion: Vec<Comment>,
     /// Cards whose description or comments mention this card as `#<id>`.
     pub mentioned_in: Vec<LocatedCard>,
+    /// You get a notification about each new comment.
+    pub watching: bool,
     /// The newest 100 changes, newest first.
     pub history: Vec<Activity>,
 }
@@ -458,6 +460,8 @@ pub struct CardPatch {
     pub archived: Option<bool>,
     /// All labels of the card. An empty list removes them.
     pub label_ids: Option<Vec<i64>>,
+    /// IDs of all people who work on the card. They must see its board. An empty list removes them.
+    pub assignee_ids: Option<Vec<i64>>,
     /// ID of an image attachment of this card. 0 removes the cover.
     pub cover: Option<i64>,
 }
@@ -483,4 +487,6 @@ pub struct NewCardFields {
     /// When the work starts, in the format of `due` and not after it.
     pub start: Option<String>,
     pub label_ids: Option<Vec<i64>>,
+    /// IDs of the people who work on the card. They must see its board.
+    pub assignee_ids: Option<Vec<i64>>,
 }

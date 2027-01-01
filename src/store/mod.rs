@@ -14,6 +14,7 @@ mod dates;
 mod google;
 mod mentions;
 mod model;
+mod notifications;
 mod people;
 mod sync;
 
@@ -32,6 +33,7 @@ pub use attachments::NewBlob;
 pub use dates::Clock;
 pub use google::*;
 pub use model::*;
+pub use notifications::*;
 pub use people::*;
 pub use sync::Snapshot;
 

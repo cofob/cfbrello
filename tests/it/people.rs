@@ -147,6 +147,19 @@ fn routes() -> Vec<(&'static str, &'static str, Value, Need)> {
         ("POST", "/google/sync", none(), Anybody),
         ("GET", "/google/events?from=2027-01-01&to=2027-01-02", none(), Anybody),
 
+        ("GET", "/notifications", none(), Anybody),
+        ("POST", "/notifications/read", none(), Anybody),
+        ("PUT", "/cards/{card}/watch", json!({ "on": true }), Role(1)),
+        ("GET", "/mail", none(), Anybody),
+        ("PUT", "/mail", none(), Anybody),
+        ("POST", "/mail/test", none(), SiteAdmin),
+        ("POST", "/stop-mail/{mail_key}", none(), Public),
+        // `public_boards_show_only_what_they_should` has more about these.
+        ("GET", "/public/{key}", none(), Public),
+        ("GET", "/public/{key}/image", none(), Public),
+        ("GET", "/public/{key}/cards/{card}", none(), Public),
+        ("GET", "/public/{key}/files/{attachment}/{name}", none(), Public),
+
         ("GET", "/people", none(), Anybody),
         ("PUT", "/time-zone", json!({ "time_zone": "Europe/Warsaw" }), Anybody),
         ("GET", "/teams", none(), Anybody),
@@ -187,6 +200,8 @@ fn declared() -> BTreeSet<String> {
     let sources = [
         (true, include_str!("../../src/api.rs")),
         (true, include_str!("../../src/people.rs")),
+        (true, include_str!("../../src/notify.rs")),
+        (false, include_str!("../../src/public.rs")),
         (false, include_str!("../../src/lib.rs")),
         (false, include_str!("../../src/google/mod.rs")),
     ];
@@ -306,7 +321,12 @@ async fn each_route_checks_the_role() {
         let (url, body) = things().await;
         let status = async |person: &Person| person.status(method.clone(), &url, &body).await;
         if need == Public {
-            assert_eq!(status(&nobody).await, StatusCode::OK, "{name}");
+            let wanted = if path == "/open-invitation" { StatusCode::OK } else { StatusCode::NOT_FOUND };
+            assert_eq!(status(&nobody).await, wanted, "{name}");
+            continue;
+        }
+        // The Worker of the tests has no mails.
+        if path == "/mail/test" && service.get("/api/me").await["mail"] == false {
             continue;
         }
         assert_eq!(status(&nobody).await, StatusCode::UNAUTHORIZED, "{name}");

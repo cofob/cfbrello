@@ -9,7 +9,7 @@ pub struct Config {
     pub oidc_issuer: String,
     pub oidc_client_id: String,
     pub oidc_client_secret: Option<String>,
-    /// The `sub` claim of the only account that can sign in.
+    /// The `sub` claim of the first administrator, who can always sign in.
     pub owner_sub: Option<String>,
     /// Without it, there is no integration with Google.
     pub google: Option<Google>,

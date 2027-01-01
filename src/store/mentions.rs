@@ -19,6 +19,20 @@ pub(super) fn mentions(text: &str) -> impl Iterator<Item = i64> {
     })
 }
 
+/// The people that a text mentions with `@handle`, in small letters. The frontend and the app have the same rule.
+pub(super) fn handles(text: &str) -> impl Iterator<Item = String> {
+    text.match_indices('@').filter_map(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || "_@/.-+".contains(c)) {
+            return None;
+        }
+        let rest = &text[at + 1..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c))).unwrap_or(rest.len());
+        let handle = rest[..end].trim_end_matches(['_', '.', '-']);
+        (!handle.is_empty()).then(|| handle.to_lowercase())
+    })
+}
+
 /// The card that a search for `123` or `#123` means.
 pub(super) fn card_number(query: &str) -> Option<i64> {
     let query = query.trim();
@@ -46,5 +60,17 @@ impl Store {
         let found: Vec<Found> = self.db.all(sql!(query, format!("\"{id}\""), id)).await?;
         let cards = found.into_iter().filter(|found| mentions(&found.texts).any(|mention| mention == id));
         Ok(cards.map(|found| found.card).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handles;
+
+    #[test]
+    fn handles_end_before_punctuation() {
+        let of = |text: &str| handles(text).collect::<Vec<_>>();
+        assert_eq!(of("@anna, ask @Boris.K. Or (@c-d)!"), ["anna", "boris.k", "c-d"]);
+        assert!(of("a@example.com @ @@x https://x.y/@z").is_empty());
     }
 }

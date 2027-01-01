@@ -1,6 +1,6 @@
 //! People, teams, invitations, and who can see a board.
 
-use super::*;
+use super::{notifications::About, *};
 use crate::{db::flag, secret};
 
 const INVITATION_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -265,8 +265,8 @@ impl Store {
             handle: String,
         }
         let wanted = identity.handle();
-        let query = "SELECT handle FROM user WHERE id IS NOT ? AND substr(handle, 1, length(?2)) = ?2";
-        let taken: Vec<Handle> = self.db.all(sql!(query.replace("IS NOT ?", "IS NOT ?1"), own, wanted)).await?;
+        let query = "SELECT handle FROM user WHERE id IS NOT ?1 AND substr(handle, 1, length(?2)) = ?2";
+        let taken: Vec<Handle> = self.db.all(sql!(query, own, wanted)).await?;
         let is_free = |name: &str| !taken.iter().any(|taken| taken.handle == name);
         let names = std::iter::once(wanted.clone()).chain((2..).map(|number| format!("{wanted}{number}")));
         Ok(names.into_iter().find(|name| is_free(name)).unwrap_or_default())
@@ -334,7 +334,7 @@ impl Store {
         }
     }
 
-    async fn person(&self, id: i64) -> Result<Person> {
+    pub(super) async fn person(&self, id: i64) -> Result<Person> {
         self.db.one(sql!("SELECT id, name, handle FROM user WHERE id = ?", id)).await
     }
 
@@ -517,7 +517,15 @@ impl Store {
             admin
         ));
         self.touch_users([user]);
+        if self.is_new_member(team, user).await? {
+            self.notify(vec![user], Notice::Added, About { team: Some(team), ..About::default() }, json!({}));
+        }
         self.touch_team(team).await
+    }
+
+    async fn is_new_member(&self, team: i64, user: i64) -> Result<bool> {
+        let query = "SELECT 1 AS id FROM team_member WHERE team_id = ? AND user_id = ?";
+        Ok(self.db.optional::<Id>(sql!(query, team, user)).await?.is_none())
     }
 
     async fn check_last_admin(&self, team: i64, user: i64) -> Result<()> {
@@ -584,6 +592,15 @@ impl Store {
         self.db.one(sql!(query, board)).await
     }
 
+    /// The public board behind an address.
+    pub async fn public_board(&self, key: &str) -> Result<i64> {
+        if !self.settings().await?.public_boards {
+            return Err(Error::NotFound);
+        }
+        let query = "SELECT id FROM board WHERE public_key = ? AND archived_at IS NULL";
+        Ok(self.db.one::<Id>(sql!(query, key)).await?.id)
+    }
+
     pub async fn access(&self, board: i64) -> Result<Access> {
         #[derive(Deserialize)]
         struct Default {
@@ -644,6 +661,9 @@ impl Store {
             role as i64
         ));
         self.touch_users([user]);
+        if !self.people_of(board).await?.contains(&user) {
+            self.notify(vec![user], Notice::Added, About { board: Some(board), ..About::default() }, json!({}));
+        }
         self.log_board(Some(board), "member_changed", json!({ "name": person.name, "role": role }));
         Ok(())
     }
@@ -752,6 +772,14 @@ impl Store {
         {
             return bad("This is not an email address");
         }
+        // The mails go to strangers.
+        let recent = "SELECT count(*) AS id FROM invitation WHERE created_by = ? AND email IS NOT NULL
+            AND created_at > unixepoch() - 86400";
+        if new.email.is_some() && self.db.one::<Id>(sql!(recent, self.me()?)).await?.id >= 50 {
+            return bad(
+                "You sent 50 invitations today. Make one without an email address, and send the link yourself.",
+            );
+        }
         let id = self.next_id("invitation").await?;
         self.write(sql!(
             "INSERT INTO invitation (id, hash, created_by, email, team_id, board_id, role, expires_at)
@@ -796,7 +824,7 @@ impl Store {
 
     pub async fn delete_invitation(&self, id: i64) -> Result<()> {
         self.invitation(id).await?;
-        self.write(sql!("DELETE FROM invitation WHERE id = ?", id));
+        self.end_invitation(id);
         self.touch_board(None);
         Ok(())
     }
@@ -857,9 +885,14 @@ impl Store {
             ));
             self.pending().change.boards.insert(board);
         }
-        self.write(sql!("DELETE FROM invitation WHERE id = ?", id));
+        self.end_invitation(id);
         self.touch_users([user, created_by]);
         Ok(())
+    }
+
+    /// The row stays for one day, because the number of invitations has a limit.
+    fn end_invitation(&self, id: i64) {
+        self.write(sql!("UPDATE invitation SET expires_at = 0 WHERE id = ?", id));
     }
 }
 
