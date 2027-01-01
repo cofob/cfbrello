@@ -21,6 +21,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -397,6 +398,7 @@ private fun PublicLink(board: Board, access: Access, change: (suspend (Api) -> U
     val state = LocalState.current
     val uris = LocalUriHandler.current
     val public = access.public
+    val server = model.app.session.account.collectAsState().value?.server
     fun publish(field: String, value: Boolean) = change {
         it.send<_, JsonObject>("PATCH", "/boards/${board.id}/access", mapOf("public" to mapOf(field to value)))
     }
@@ -412,7 +414,6 @@ private fun PublicLink(board: Board, access: Access, change: (suspend (Api) -> U
             enabled = state.publicBoards || public.key != null,
             description = if (state.publicBoards) "Without an account. Nobody can change anything there." else "The administrators of the site do not allow public boards.",
         )
-        val server = model.app.session.account.value?.server
         if (public.key.isNullOrEmpty() || server == null) return@Part
         val url = server.newBuilder().addPathSegment("p").addPathSegment(public.key).build().toString()
         Address(url)
