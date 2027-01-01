@@ -69,12 +69,16 @@ import dev.cofob.cfbrello.data.DeleteChecklist
 import dev.cofob.cfbrello.data.DeleteComment
 import dev.cofob.cfbrello.data.DeleteFile
 import dev.cofob.cfbrello.data.EditChecklist
-import dev.cofob.cfbrello.data.MENTION
+import dev.cofob.cfbrello.data.LINKS
 import dev.cofob.cfbrello.data.MoveCard
+import dev.cofob.cfbrello.data.Person
+import dev.cofob.cfbrello.data.Role
 import dev.cofob.cfbrello.data.Tone
 import dev.cofob.cfbrello.data.UpdateCard
 import dev.cofob.cfbrello.data.UpdateComment
 import dev.cofob.cfbrello.data.UploadFile
+import dev.cofob.cfbrello.data.User
+import dev.cofob.cfbrello.data.WatchCard
 import dev.cofob.cfbrello.data.mentionedIn
 import dev.cofob.cfbrello.data.mentions
 import dev.cofob.cfbrello.data.temporaryId
@@ -151,6 +155,8 @@ fun CardScreen(id: Long, modifier: Modifier) {
         }
     }
     val card = saved ?: remote
+    // Who looks at the card knows what is new there.
+    LaunchedEffect(real, state.unread) { if (real > 0 && state.unread > 0) model.readNotices(real) }
     Box(modifier.fillMaxSize().background(CofobTheme.colors.surfaceRaised)) {
         when {
             card != null -> CardContent(card, remote?.history.orEmpty(), remote?.mentionedIn.orEmpty())
@@ -169,28 +175,30 @@ fun CardScreen(id: Long, modifier: Modifier) {
 private fun CardContent(card: Card, history: List<Activity>, mentionedIn: List<Card>) {
     val metrics = CofobTheme.metrics
     val model = LocalModel.current
+    val role = LocalState.current.roleOf(card)
+    val editable = role >= Role.Editor
     Column(Modifier.fillMaxSize()) {
-        CardBar(card)
+        CardBar(card, role)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = metrics.space4).navigationBarsPadding(),
             Arrangement.spacedBy(metrics.space5),
         ) {
             Row(Modifier.padding(top = metrics.space2), Arrangement.spacedBy(metrics.space3)) {
-                DoneButton(card.done, { model.update(card, CardPatch(done = it)) }, "Done", Modifier.padding(top = 5.dp))
+                DoneButton(card.done, { model.update(card, CardPatch(done = it)) }, "Done", Modifier.padding(top = 5.dp), editable)
                 val style = CfTypography.textXl.copy(
                     color = if (card.done) CofobTheme.colors.textMuted else CofobTheme.colors.textStrong,
                     fontWeight = FontWeight.SemiBold,
                 )
                 // Only Google changes the title of an event.
-                if (card.eventUrl != null) Text(card.title, Modifier.weight(1f), style = style)
+                if (card.isLocked || !editable) Text(card.title, Modifier.weight(1f), style = style)
                 else EditableText(card.title, { model.update(card, CardPatch(title = it)) }, "Title", style, Modifier.weight(1f))
             }
-            Tools(card)
-            Description(card)
-            card.checklists.forEach { key(it.id) { ChecklistSection(card, it) } }
-            Attachments(card)
+            if (editable) Tools(card) else Facts(card)
+            if (editable || card.description.isNotEmpty()) Description(card, editable)
+            card.checklists.forEach { key(it.id) { ChecklistSection(card, it, editable) } }
+            Attachments(card, editable)
             MentionedIn(card, mentionedIn)
-            Comments(card)
+            Comments(card, role)
             if (history.isNotEmpty()) History(history)
             Box(Modifier.height(metrics.space8))
         }
@@ -198,7 +206,7 @@ private fun CardContent(card: Card, history: List<Activity>, mentionedIn: List<C
 }
 
 @Composable
-private fun CardBar(card: Card) {
+private fun CardBar(card: Card, role: Role) {
     val model = LocalModel.current
     val state = LocalState.current
     val metrics = CofobTheme.metrics
@@ -210,24 +218,29 @@ private fun CardBar(card: Card) {
                 { moving = true },
                 variant = CfButtonVariant.Ghost,
                 size = CfSize.Sm,
-                enabled = !card.archived,
+                enabled = !card.archived && role >= Role.Editor,
                 trailing = { Glyph(R.drawable.ic_chevron_down, 14.dp) },
             ) { Text(state.placeOf(card), maxLines = 1, overflow = TextOverflow.Ellipsis) }
             CfDropdownMenu(
                 moving,
                 { moving = false },
-                state.lists.filter { it.id != card.listId }.map { list ->
+                state.lists.filter { it.id != card.listId && state.canEdit(it) }.map { list ->
                     CfMenuItem("${list.id}", listOfNotNull(list.boardId?.let(state::board)?.name, list.name).joinToString(" / "))
                 },
                 { model.perform(MoveCard(card.id, it.id.toLong(), null)) },
             )
         }
+        if (state.peopleOf(state.boardOf(card)).isNotEmpty() && !card.archived) {
+            val label = if (card.watching) "Stop the notifications about this card" else "Notify me about new comments"
+            HeaderButton(if (card.watching) R.drawable.ic_bell else R.drawable.ic_bell_off, label) { model.perform(WatchCard(card.id, !card.watching)) }
+        }
+        if (role < Role.Editor) return@Row
         if (card.archived) {
             HeaderButton(R.drawable.ic_archive_restore, "Restore") {
                 model.restore(card)
                 model.toasts.show("The card is back", state.placeOf(card), CfTone.Success)
             }
-            HeaderButton(R.drawable.ic_trash_2, "Delete") {
+            if (role == Role.Admin) HeaderButton(R.drawable.ic_trash_2, "Delete") {
                 model.ask("Delete the card forever?", "Its comments and attachments are also deleted. This cannot be undone.", "Delete") {
                     model.online {
                         it.delete("/cards/${card.id}")
@@ -252,9 +265,12 @@ private fun Tools(card: Card) {
     val context = LocalContext.current
     var labeling by remember { mutableStateOf(false) }
     var dating by remember { mutableStateOf(false) }
+    var assigning by remember { mutableStateOf(false) }
+    val state = LocalState.current
+    val isShared = state.peopleOf(state.boardOf(card)).isNotEmpty()
     val uris = LocalUriHandler.current
     // Only Google changes the dates of an event.
-    fun openDates() = if (card.eventUrl == null) dating = true else uris.openUri(card.eventUrl)
+    fun openDates() = if (card.eventUrl != null) uris.openUri(card.eventUrl) else dating = true
     val limit = LocalState.current.maxUpload
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         model.scope.launch {
@@ -267,20 +283,22 @@ private fun Tools(card: Card) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(metrics.space2)) {
         val due = Due.parse(card.due)
-        if (card.labels.isNotEmpty() || due != null) {
+        if (card.labels.isNotEmpty() || due != null || card.assignees.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(metrics.space1),
                 verticalArrangement = Arrangement.spacedBy(metrics.space1),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 card.labels.forEach { LabelChip(it, Modifier.clickable { labeling = true }) }
-                if (due != null) DueBadge(card, Modifier.clickable(enabled = card.eventUrl != "") { openDates() }.padding(4.dp))
+                if (due != null) DueBadge(card, Modifier.clickable(enabled = !card.isLocked || !card.eventUrl.isNullOrEmpty()) { openDates() }.padding(4.dp))
+                if (card.assignees.isNotEmpty()) People(card.assignees, Modifier.clickable { assigning = true })
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
+            if (isShared) Tool(R.drawable.ic_user_plus, "People") { assigning = true }
             Tool(R.drawable.ic_tag, "Labels") { labeling = true }
-            if (card.eventUrl == null) Tool(R.drawable.ic_calendar_clock, "Due date") { dating = true }
-            else if (card.eventUrl.isNotEmpty()) Tool(R.drawable.ic_external_link, "Event") { openDates() }
+            if (!card.isLocked) Tool(R.drawable.ic_calendar_clock, "Due date") { dating = true }
+            else if (!card.eventUrl.isNullOrEmpty()) Tool(R.drawable.ic_external_link, "Event") { openDates() }
             Tool(R.drawable.ic_list_plus, "Checklist") {
                 val name = if (card.checklists.isEmpty()) "Checklist" else "Checklist ${card.checklists.size + 1}"
                 model.perform(CreateChecklist(temporaryId(), card.id, name))
@@ -288,14 +306,36 @@ private fun Tools(card: Card) {
             Tool(R.drawable.ic_paperclip, "Attach") { picker.launch(arrayOf("*/*")) }
         }
     }
+    if (assigning) AssigneeDrawer(card) { assigning = false }
     if (labeling) LabelDrawer(card) { labeling = false }
     if (dating) DueDrawer(card) { dating = false }
+}
+
+/** The labels, the dates, and the people of a card that this person cannot change. */
+@Composable
+private fun Facts(card: Card) {
+    val metrics = CofobTheme.metrics
+    if (card.labels.isEmpty() && card.due == null && card.assignees.isEmpty()) return
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(metrics.space2),
+        verticalArrangement = Arrangement.spacedBy(metrics.space1),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        card.labels.forEach { LabelChip(it) }
+        DueBadge(card)
+        if (card.assignees.isNotEmpty()) {
+            People(card.assignees)
+            Text(card.assignees.joinToString { it.name }, color = CofobTheme.colors.textMuted, style = CfTypography.textSm)
+        }
+    }
 }
 
 @Composable
 private fun LabelDrawer(card: Card, onDismiss: () -> Unit) {
     val model = LocalModel.current
-    val labels = LocalState.current.labels
+    val state = LocalState.current
+    val board = state.boardOf(card)
+    val labels = state.labelsFor(board)
     val metrics = CofobTheme.metrics
     val name = rememberTextFieldState()
     var color by remember { mutableStateOf(Tone.Blue) }
@@ -306,6 +346,7 @@ private fun LabelDrawer(card: Card, onDismiss: () -> Unit) {
                 val on = card.labels.any { it.id == label.id }
                 CfCheckbox(on, { cardAction(model, card, "label:${label.id}") }, Modifier.fillMaxWidth()) { LabelChip(label) }
             }
+            if (!state.canMakeLabels(board)) return@Column
             if (!creating) {
                 CfButton({ creating = true }, variant = CfButtonVariant.Ghost, size = CfSize.Sm, leading = { Glyph(R.drawable.ic_plus, 16.dp) }) { Text("New label") }
             } else {
@@ -315,7 +356,7 @@ private fun LabelDrawer(card: Card, onDismiss: () -> Unit) {
                     val text = name.text.trim().toString()
                     if (text.isNotEmpty()) {
                         val id = temporaryId()
-                        model.perform(CreateLabel(id, text, color))
+                        model.perform(CreateLabel(id, text, color, board?.let(state::board)?.teamId))
                         model.update(card, CardPatch(labelIds = card.labels.map { it.id } + id))
                         onDismiss()
                     }
@@ -355,7 +396,7 @@ private fun DueDrawer(card: Card, onDismiss: () -> Unit) {
 /** Shows Markdown. A tap opens the text, and the text saves itself. */
 @OptIn(FlowPreview::class)
 @Composable
-private fun Description(card: Card) {
+private fun Description(card: Card, editable: Boolean) {
     val model = LocalModel.current
     val metrics = CofobTheme.metrics
     var editing by remember { mutableStateOf(false) }
@@ -374,7 +415,7 @@ private fun Description(card: Card) {
         }
         when {
             conflict != null || !editing && card.description.isNotEmpty() -> {
-                MarkdownText(card, card.description, Modifier.fillMaxWidth().clickable(null, null, enabled = conflict == null) { editing = true })
+                MarkdownText(card, card.description, Modifier.fillMaxWidth().clickable(null, null, enabled = editable && conflict == null) { editing = true })
             }
             !editing -> Box(
                 Modifier
@@ -421,12 +462,15 @@ private fun MarkdownText(card: Card, source: String, modifier: Modifier = Modifi
     val server = model.app.session.account.collectAsState().value?.server
     val uris = LocalUriHandler.current
     val ids = remember(source) { mentions(source).mapTo(LinkedHashSet()) { it.id } }
+    val handles = remember(state.people) { state.people.mapTo(HashSet()) { it.handle } }
     val missing = ids.filter { it !in state.cards }
     LaunchedEffect(missing) { model.loadMentioned(missing) }
     // Only the titles of the mentioned cards change the text.
     val known = ids.mapNotNull { id -> (state.cards[id] ?: model.archived[id])?.let { id to (it.title to it.done) } }.toMap()
-    val links = remember(known) {
-        if (known.isEmpty()) null else CfMarkdownMentions(MENTION) { match ->
+    val links = remember(known, handles) {
+        if (known.isEmpty() && handles.isEmpty()) null else CfMarkdownMentions(LINKS) { match ->
+            val person = match.groupValues[2]
+            if (person.isNotEmpty()) return@CfMarkdownMentions if (person.lowercase() in handles) CfMarkdownMention("$PERSON_LINK$person", match.value) else null
             val id = match.groupValues[1].toLong()
             known[id]?.let { (title, done) -> CfMarkdownMention("/?card=$id", match.value, title, done) }
         }
@@ -445,6 +489,8 @@ private fun MarkdownText(card: Card, source: String, modifier: Modifier = Modifi
         }),
         mentions = links,
         onLinkClick = { url ->
+            // A name only shows that the person heard about the text.
+            if (PERSON_LINK in url) return@CfMarkdown
             val other = CARD_LINK.find(url.removePrefix(server?.toString()?.removeSuffix("/").orEmpty()))?.groupValues?.get(1)?.toLongOrNull()
             if (other != null) model.nav.follow(other) else if ("://" in url || url.startsWith("mailto:")) uris.openUri(url)
         },
@@ -454,7 +500,7 @@ private fun MarkdownText(card: Card, source: String, modifier: Modifier = Modifi
 }
 
 @Composable
-private fun ChecklistSection(card: Card, list: Checklist) {
+private fun ChecklistSection(card: Card, list: Checklist, editable: Boolean) {
     val model = LocalModel.current
     val metrics = CofobTheme.metrics
     val motion = CofobTheme.motion
@@ -468,9 +514,10 @@ private fun ChecklistSection(card: Card, list: Checklist) {
                 "Name of the checklist",
                 CfTypography.textLg.copy(color = CofobTheme.colors.textStrong, fontWeight = FontWeight.Medium),
                 Modifier.weight(1f),
+                enabled = editable,
             )
             Text("$done/${list.items.size}", color = CofobTheme.colors.textMuted, style = CfTypography.textSm)
-            CfIconButton(
+            if (editable) CfIconButton(
                 {
                     val delete = { model.perform(DeleteChecklist(card.id, list.id)) }
                     if (list.items.isEmpty()) delete() else model.ask("Delete \"${list.name}\"?", null, "Delete", delete)
@@ -485,7 +532,7 @@ private fun ChecklistSection(card: Card, list: Checklist) {
             val id = item.id ?: return@forEach
             key(id) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
-                    CfCheckbox(item.done, { model.perform(CheckItem(card.id, id, it)) }, item.text, labelHidden = true)
+                    CfCheckbox(item.done, { model.perform(CheckItem(card.id, id, it)) }, item.text, enabled = editable, labelHidden = true)
                     EditableText(
                         item.text,
                         { model.perform(EditChecklist(card.id, list.id, ChecklistEdit.Text(id, it))) },
@@ -493,8 +540,9 @@ private fun ChecklistSection(card: Card, list: Checklist) {
                         CfTypography.textMd.copy(color = if (item.done) CofobTheme.colors.textMuted else CofobTheme.colors.text),
                         Modifier.weight(1f),
                         canBeEmpty = true,
+                        enabled = editable,
                     )
-                    CfIconButton(
+                    if (editable) CfIconButton(
                         { model.perform(EditChecklist(card.id, list.id, ChecklistEdit.Text(id, ""))) },
                         "Delete ${item.text}",
                         variant = CfButtonVariant.Ghost,
@@ -503,14 +551,14 @@ private fun ChecklistSection(card: Card, list: Checklist) {
                 }
             }
         }
-        AddText("Add an item", "What is the next step?") {
+        if (editable) AddText("Add an item", "What is the next step?") {
             model.perform(EditChecklist(card.id, list.id, ChecklistEdit.Add(temporaryId(), it)))
         }
     }
 }
 
 @Composable
-private fun Attachments(card: Card) {
+private fun Attachments(card: Card, editable: Boolean) {
     val model = LocalModel.current
     val metrics = CofobTheme.metrics
     val context = LocalContext.current
@@ -532,7 +580,7 @@ private fun Attachments(card: Card) {
                             Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(metrics.radiusMd)).background(CofobTheme.colors.surfaceMuted).clickable { open = index },
                             contentScale = ContentScale.Crop,
                         )
-                        CfButton(
+                        if (editable) CfButton(
                             { model.update(card, CardPatch(cover = if (card.cover == picture.id) 0 else picture.id)) },
                             variant = CfButtonVariant.Ghost,
                             size = CfSize.Sm,
@@ -548,11 +596,11 @@ private fun Attachments(card: Card) {
                 CfAttachment("upload-${pending.seq}", op.name, op.size, progress = (progress[op.id] ?: 0f).takeIf { pending.error == null }, error = pending.error)
             } + card.files.map { CfAttachment("${it.id}", it.name, it.size) },
             onClick = { id -> card.files.find { "${it.id}" == id }?.let { file -> model.online { openFile(context, it, file) } } },
-            onRemove = { id ->
+            onRemove = if (!editable) null else ({ id ->
                 val file = card.files.find { "${it.id}" == id }
                 if (file == null) model.repository.discard(id.substringAfter('-').toLong())
                 else model.ask("Delete ${file.name}?", "This cannot be undone.", "Delete") { model.perform(DeleteFile(card.id, file.id)) }
-            },
+            }),
             onRetry = { model.repository.retry(it.substringAfter('-').toLong()) },
         )
     }
@@ -587,7 +635,10 @@ private fun MentionedIn(card: Card, remote: List<Card>) {
     }
 }
 
-/** Cards for the text after a `#` in a comment. */
+/** The address behind the name of a person in a text. It leads nowhere. */
+private const val PERSON_LINK = "/@"
+
+/** Cards for the text after a `#` in a comment, and people for an `@`. */
 @Composable
 private fun rememberCardSuggestions(card: Card): List<CfMessageSuggestions> {
     val state by rememberUpdatedState(LocalState.current)
@@ -599,25 +650,38 @@ private fun rememberCardSuggestions(card: Card): List<CfMessageSuggestions> {
                     CfMessageSuggestion("${it.id}", it.title, "#${it.id}, ${state.placeOf(it)}", "#${it.id}")
                 }
             },
+            CfMessageSuggestions("@", "People") { query ->
+                val text = query.lowercase()
+                state.peopleOf(state.boardOf(card)).filter { text in it.name.lowercase() || it.handle.startsWith(text) }.take(8).map {
+                    CfMessageSuggestion("${it.id}", it.name, "@${it.handle}", "@${it.handle}")
+                }
+            },
         )
     }
 }
 
-private fun actor(name: String) = when (name) {
-    "ui" -> "You"
-    "google" -> "Google"
-    "auto" -> "Automation"
-    else -> name.removePrefix("mcp:")
+/** A person, or a program that works for a person. */
+internal fun nameOf(actor: String, author: Person?, me: User?): String {
+    val person = author?.takeIf { it.id != me?.id }?.name
+    val program = when {
+        actor == "auto" -> return "Automation"
+        actor == "google" -> "Google"
+        actor.startsWith("mcp:") -> actor.removePrefix("mcp:")
+        else -> return person ?: if (actor == "ui") "You" else actor.removePrefix("@")
+    }
+    return if (person == null) program else "$program for $person"
 }
 
 @Composable
-private fun Comments(card: Card) {
+private fun Comments(card: Card, role: Role) {
     val model = LocalModel.current
     val metrics = CofobTheme.metrics
     Column(Modifier.animateContentSize(CofobTheme.motion.spatialLarge()), Arrangement.spacedBy(metrics.space3)) {
         CfHeading("Comments", level = 2, size = CfHeadingSize.Sm)
-        card.discussion.forEach { key(it.id) { CommentRow(card, it) } }
-        CfMessageComposer(
+        card.discussion.forEach { key(it.id) { CommentRow(card, it, role) } }
+        if (role < Role.Commenter) {
+            if (card.discussion.isEmpty()) Text("No comments", color = CofobTheme.colors.textMuted, style = CfTypography.textSm)
+        } else CfMessageComposer(
             { body ->
                 model.perform(CreateComment(temporaryId(), card.id, body, now()))
                 true
@@ -632,14 +696,16 @@ private fun Comments(card: Card) {
 }
 
 @Composable
-private fun CommentRow(card: Card, comment: Comment) {
+private fun CommentRow(card: Card, comment: Comment, role: Role) {
     val model = LocalModel.current
+    val state = LocalState.current
+    val mine = state.isMine(comment) && role >= Role.Commenter
     val metrics = CofobTheme.metrics
     val muted = CofobTheme.colors.textMuted
     var editing by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(metrics.space1)) {
         Row(horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
-            Text(actor(comment.actor), color = CofobTheme.colors.textStrong, fontWeight = FontWeight.SemiBold, style = CfTypography.textSm)
+            Text(nameOf(comment.actor, comment.author, state.user), color = CofobTheme.colors.textStrong, fontWeight = FontWeight.SemiBold, style = CfTypography.textSm)
             CfRelativeTime(Instant.parse(comment.createdAt), locale = Locale.ENGLISH)
             if (comment.editedAt != null) Text("edited", color = muted, style = CfTypography.textSm)
         }
@@ -664,8 +730,8 @@ private fun CommentRow(card: Card, comment: Comment) {
                 Column {
                     MarkdownText(card, comment.body)
                     Row {
-                        CfButton({ editing = true }, variant = CfButtonVariant.Ghost, size = CfSize.Sm) { Text("Edit") }
-                        CfButton({
+                        if (mine) CfButton({ editing = true }, variant = CfButtonVariant.Ghost, size = CfSize.Sm) { Text("Edit") }
+                        if (mine || role == Role.Admin) CfButton({
                             model.ask("Delete the comment?", null, "Delete") { model.perform(DeleteComment(card.id, comment.id)) }
                         }, variant = CfButtonVariant.Ghost, size = CfSize.Sm) { Text("Delete") }
                     }
@@ -677,6 +743,7 @@ private fun CommentRow(card: Card, comment: Comment) {
 
 @Composable
 private fun History(history: List<Activity>) {
+    val me = LocalState.current.user
     val dates = LocalDates.current
     val day = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.ENGLISH) }
     CfDisclosure("History (${history.size})") {
@@ -684,7 +751,7 @@ private fun History(history: List<Activity>) {
             history.map { entry ->
                 val time = Instant.parse(entry.createdAt).atZone(ZoneId.systemDefault())
                 CfTimelineItem(
-                    { Text("${actor(entry.actor)} ${describe(entry) { Due.parse(it)?.let(dates::due) ?: it }}") },
+                    { Text("${nameOf(entry.actor, entry.author, me)} ${describe(entry) { Due.parse(it)?.let(dates::due) ?: it }}") },
                     { Text("${day.format(time)}, ${dates.time(time.toLocalTime())}") },
                 )
             },
@@ -701,6 +768,7 @@ internal fun describe(activity: Activity, due: (String) -> String): String {
         "described" -> "changed the description"
         "due_changed" -> data["to"]?.let { "set the due date to ${due(it)}" } ?: "removed the due date"
         "labels_changed" -> data["to"]?.ifEmpty { null }?.let { "set the labels to $it" } ?: "removed the labels"
+        "assigned" -> data["to"]?.ifEmpty { null }?.let { "gave the card to $it" } ?: "took the card from ${data["from"]}"
         "moved" -> "moved the card from ${data["from"]} to ${data["to"]}"
         "done" -> "marked the card as done"
         "reopened" -> "opened the card again"

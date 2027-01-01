@@ -29,7 +29,7 @@ fun temporaryId(): Long = -Random.nextLong(1, 1L shl 52)
 private fun Long.swap(old: Long, new: Long) = if (this == old) new else this
 
 @Serializable @SerialName("board.create")
-data class CreateBoard(val id: Long, val name: String, val color: Tone) : Op {
+data class CreateBoard(val id: Long, val name: String, val color: Tone, val teamId: Long? = null) : Op {
     override val creates get() = id
 }
 
@@ -112,6 +112,7 @@ data class CardPatch(
     val labelIds: List<Long>? = null,
     val cover: Long? = null,
     val start: String? = null,
+    val assigneeIds: List<Long>? = null,
 ) {
     /** One change after another one. */
     operator fun plus(next: CardPatch) = CardPatch(
@@ -123,6 +124,7 @@ data class CardPatch(
         next.labelIds ?: labelIds,
         next.cover ?: cover,
         next.start ?: start,
+        next.assigneeIds ?: assigneeIds,
     )
 }
 
@@ -150,6 +152,13 @@ data class MoveCard(val id: Long, val listId: Long, val before: Long?) : Op {
     override fun withId(old: Long, new: Long) =
         copy(id = id.swap(old, new), listId = listId.swap(old, new), before = before?.swap(old, new))
     override val needs get() = listOfNotNull(id, listId, before)
+    override val card get() = id
+}
+
+@Serializable @SerialName("card.watch")
+data class WatchCard(val id: Long, val on: Boolean) : Op {
+    override fun withId(old: Long, new: Long) = copy(id = id.swap(old, new))
+    override val needs get() = listOf(id)
     override val card get() = id
 }
 
@@ -259,7 +268,7 @@ data class DeleteFile(val cardId: Long, val id: Long) : Op {
 }
 
 @Serializable @SerialName("label.create")
-data class CreateLabel(val id: Long, val name: String, val color: Tone) : Op {
+data class CreateLabel(val id: Long, val name: String, val color: Tone, val teamId: Long? = null) : Op {
     override val creates get() = id
 }
 

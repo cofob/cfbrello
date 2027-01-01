@@ -17,9 +17,16 @@ import java.util.concurrent.TimeUnit
 
 /** Synchronizes while the app is not on the screen. */
 class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result = when (applicationContext.app.synchronize()) {
-        SyncResult.Offline -> Result.retry()
-        else -> Result.success()
+    override suspend fun doWork(): Result {
+        val app = applicationContext.app
+        return when (app.synchronize()) {
+            SyncResult.Offline -> Result.retry()
+            SyncResult.Done -> {
+                if (!app.isVisible) app.showNotices()
+                Result.success()
+            }
+            SyncResult.SignedOut -> Result.success()
+        }
     }
 
     companion object {

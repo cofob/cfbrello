@@ -189,7 +189,17 @@ class Repository(private val dao: AppDao, private val scope: CoroutineScope, pri
             // A list that comes back from the archive has cards that did not change.
             ?: api.get<SyncAnswer>("/sync").let { AppState().apply(it) }
             ?: throw ApiException(0, "The state of the server is not complete")
+        // Changes of another person must not go out with the name of this one. The time of one person was that of the first one.
+        val before = data.value.base
+        val other = before.revision != null && answer.user != null && answer.user.id != (before.user?.id ?: FIRST_PERSON)
+        if (other) return restart(new.takeIf { answer.full } ?: AppState().apply(api.get<SyncAnswer>("/sync")))
         change { it.copy(base = new).refreshed() }
+    }
+
+    /** Forgets everything of the person who was here before. */
+    private fun restart(state: AppState?) {
+        data.value.queue.forEach { pending -> (pending.op as? UploadFile)?.let { File(it.path).delete() } }
+        change { Data(loaded = true, base = state ?: throw ApiException(0, "The state of the server is not complete")).refreshed() }
     }
 
     /** Sends the queue in its order. Returns whether the server got something. */
@@ -331,6 +341,7 @@ class Repository(private val dao: AppDao, private val scope: CoroutineScope, pri
 
     private companion object {
         const val STATE = "state"
+        const val FIRST_PERSON = 1L
         const val MAX_FAILURES = 5
         const val GONE = "It does not exist anymore"
     }

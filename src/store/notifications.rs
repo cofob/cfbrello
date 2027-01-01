@@ -169,8 +169,9 @@ impl Store {
             self.me()?,
             !on
         ));
-        // Only this person sees the difference, but the open card must load again.
+        // Only this person sees the difference, but other windows and the app must load the card again.
         self.touch_users(self.actor.id());
+        self.pending().change.cards.insert(card);
         Ok(())
     }
 

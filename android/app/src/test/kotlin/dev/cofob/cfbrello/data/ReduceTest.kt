@@ -137,7 +137,8 @@ class ReduceTest {
         val card = state.cards[20]!!
         assertEquals(listOf(ChecklistItem(-2, "One", true)), card.checklists.single().items)
         assertEquals("Bye" to "2027-01-02T00:00:00Z", card.discussion.single().let { it.body to it.editedAt })
-        assertEquals(this.state.cards[20], reduce(reduce(state, DeleteChecklist(20, -1)), DeleteComment(20, -4)).cards[20])
+        // Who writes a comment hears the answers.
+        assertEquals(this.state.cards[20]!!.copy(watching = true), reduce(reduce(state, DeleteChecklist(20, -1)), DeleteComment(20, -4)).cards[20])
     }
 
     @Test

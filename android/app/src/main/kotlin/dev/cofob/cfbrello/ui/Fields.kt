@@ -54,6 +54,8 @@ import dev.cofob.design.CfButton
 import dev.cofob.design.CfButtonVariant
 import dev.cofob.design.CfCheckbox
 import dev.cofob.design.CfDialog
+import dev.cofob.design.CfOption
+import dev.cofob.design.CfSelect
 import dev.cofob.design.CfSize
 import dev.cofob.design.CfTextField
 import dev.cofob.design.CfTypography
@@ -62,7 +64,8 @@ import dev.cofob.design.cfHueColors
 
 /** Text that looks like the text around it and saves itself when the person leaves it. */
 @Composable
-fun EditableText(text: String, onSave: (String) -> Unit, label: String, style: TextStyle, modifier: Modifier = Modifier, canBeEmpty: Boolean = false) {
+fun EditableText(text: String, onSave: (String) -> Unit, label: String, style: TextStyle, modifier: Modifier = Modifier, canBeEmpty: Boolean = false, enabled: Boolean = true) {
+    if (!enabled) return Text(text, modifier, style = style)
     val state = rememberTextFieldState(text)
     val focus = LocalFocusManager.current
     var editing by remember { mutableStateOf(false) }
@@ -172,18 +175,21 @@ fun NameDialog(title: String, value: String, onDismiss: () -> Unit, onSave: (Str
 
 /** Makes a new board, or changes the name of an existing one. */
 @Composable
-fun BoardDialog(board: Board?, onDismiss: () -> Unit) {
+fun BoardDialog(board: Board?, team: Long? = null, onDismiss: () -> Unit) {
     val model = LocalModel.current
+    val teams = LocalState.current.teams
     if (board != null) return NameDialog("Rename the board", board.name, onDismiss) { model.update(board, BoardPatch(name = it)) }
     val state = rememberTextFieldState()
     var color by remember { mutableStateOf(Tone.Blue) }
     var withLists by remember { mutableStateOf(true) }
+    /** 0 is a board for only this person. */
+    var place by remember { mutableStateOf(team ?: 0L) }
     val requester = remember { FocusRequester() }
     fun create() {
         val name = state.text.trim().toString()
         if (name.isEmpty()) return
         val id = temporaryId()
-        model.perform(CreateBoard(id, name, color))
+        model.perform(CreateBoard(id, name, color, place.takeIf { it != 0L }))
         if (withLists) listOf("Today", "This week", "Later").forEach { model.perform(CreateList(temporaryId(), id, it)) }
         model.nav.board = id
         onDismiss()
@@ -202,6 +208,15 @@ fun BoardDialog(board: Board?, onDismiss: () -> Unit) {
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                 onKeyboardAction = { create() },
             )
+            if (teams.isNotEmpty()) {
+                CfSelect(
+                    listOf(CfOption(0L, "Only you")) + teams.map { CfOption(it.id, "The team ${it.name}") },
+                    place,
+                    { place = it },
+                    Modifier.fillMaxWidth(),
+                    label = "Who sees it",
+                )
+            }
             Text("Color", style = CfTypography.textSm)
             ColorPicker(color, { color = it })
             CfCheckbox(withLists, { withLists = it }, "Add the lists Today, This week, and Later")

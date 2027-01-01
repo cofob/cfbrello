@@ -5,6 +5,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.edit
 import dev.cofob.cfbrello.data.Api
 import dev.cofob.cfbrello.data.ApiException
@@ -146,6 +147,12 @@ class Session(context: Context) {
         } catch (_: ApiException) {
             // The owner can still end the access in the settings of the browser.
         }
+    }
+
+    /** Signs in without a browser, for tests. */
+    @VisibleForTesting
+    internal fun use(account: Account) {
+        mutable.value = account
     }
 
     /** The server does not accept the token anymore. */

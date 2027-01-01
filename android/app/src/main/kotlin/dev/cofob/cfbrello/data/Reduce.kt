@@ -5,7 +5,7 @@ package dev.cofob.cfbrello.data
  * of something that is not there anymore does nothing.
  */
 fun reduce(state: AppState, op: Op): AppState = when (op) {
-    is CreateBoard -> state.copy(boards = state.boards + Board(op.id, op.name, op.color))
+    is CreateBoard -> state.copy(boards = state.boards + Board(op.id, op.name, op.color, teamId = op.teamId, team = state.teams.find { it.id == op.teamId }?.name))
     is UpdateBoard -> state.updateBoard(op)
     is CreateList -> state.copy(lists = state.lists + CardList(op.id, op.boardId, op.name))
     is UpdateList -> state.updateList(op)
@@ -13,6 +13,7 @@ fun reduce(state: AppState, op: Op): AppState = when (op) {
     is CreateCard -> state.createCard(op)
     is UpdateCard -> state.updateCard(op)
     is MoveCard -> state.moveCard(op)
+    is WatchCard -> state.edit(op.id) { it.copy(watching = op.on) }
     is CreateChecklist -> state.edit(op.cardId) { it.copy(checklists = it.checklists + Checklist(op.id, op.name)) }
     is EditChecklist -> state.edit(op.cardId) { card ->
         card.copy(checklists = card.checklists.map { if (it.id == op.id) op.edit.applyTo(it) else it })
@@ -25,7 +26,7 @@ fun reduce(state: AppState, op: Op): AppState = when (op) {
             },
         )
     }
-    is CreateComment -> state.edit(op.cardId) { it.copy(discussion = it.discussion + Comment(op.id, op.body, createdAt = op.at)) }
+    is CreateComment -> state.edit(op.cardId) { it.copy(discussion = it.discussion + Comment(op.id, op.body, createdAt = op.at, author = state.user?.person), watching = true) }
     is UpdateComment -> state.edit(op.cardId) { card ->
         card.copy(discussion = card.discussion.map { if (it.id == op.id) it.copy(body = op.body, editedAt = op.at) else it })
     }
@@ -35,8 +36,8 @@ fun reduce(state: AppState, op: Op): AppState = when (op) {
     is DeleteFile -> state.edit(op.cardId) { card ->
         card.copy(files = card.files.filter { it.id != op.id }, cover = card.cover.takeIf { it != op.id })
     }
-    is CreateLabel -> state.copy(labels = state.labels + Label(op.id, op.name, op.color))
-    is UpdateLabel -> state.withLabels(state.labels.map { if (it.id == op.id) Label(op.id, op.name, op.color) else it })
+    is CreateLabel -> state.copy(labels = state.labels + Label(op.id, op.name, op.color, op.teamId))
+    is UpdateLabel -> state.withLabels(state.labels.map { if (it.id == op.id) it.copy(name = op.name, color = op.color) else it })
     is DeleteLabel -> state.withLabels(state.labels.filter { it.id != op.id }).let { new ->
         new.copy(lists = new.lists.map { if (it.addLabelId == op.id) it.copy(addLabelId = null) else it })
     }
@@ -146,6 +147,7 @@ private fun AppState.updateCard(op: UpdateCard): AppState {
         start = if (patch.start == null) old.start else patch.start.ifEmpty { null },
         done = patch.done ?: old.done,
         labels = patch.labelIds?.let { ids -> labels.filter { it.id in ids } } ?: old.labels,
+        assignees = patch.assigneeIds?.let { ids -> people.filter { it.id in ids } } ?: old.assignees,
         cover = if (patch.cover == null) old.cover else patch.cover.takeIf { it != 0L },
     )
     val changed = copy(cards = cards + (op.id to new))
@@ -162,7 +164,8 @@ private fun AppState.moveCard(op: MoveCard): AppState {
 
 /** The rules of a list work only for cards that come from another list. */
 private fun AppState.place(card: Card, list: CardList, before: Long?): AppState {
-    val new = if (card.listId == list.id) card else withRules(card.copy(listId = list.id), list)
+    val moved = card.copy(listId = list.id)
+    val new = if (card.listId == list.id) card else withRules(if (list(card.listId)?.boardId == list.boardId) moved else adapted(moved, list.boardId), list)
     return copy(
         cards = cards + (card.id to new),
         lists = lists.map { old ->
@@ -172,6 +175,16 @@ private fun AppState.place(card: Card, list: CardList, before: Long?): AppState 
                 else -> old
             }
         },
+    )
+}
+
+/** Labels of another person or team get the same ones here, or go away until the server makes them. */
+private fun AppState.adapted(card: Card, board: Long?): Card {
+    val known = labelsFor(board)
+    val people = peopleOf(board).mapTo(HashSet()) { it.id }
+    return card.copy(
+        labels = card.labels.mapNotNull { label -> known.find { it.id == label.id || it.name == label.name && it.color == label.color } },
+        assignees = card.assignees.filter { it.id in people || board == null && it.id == user?.id },
     )
 }
 

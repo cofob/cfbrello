@@ -1,9 +1,16 @@
 package dev.cofob.cfbrello.data
 
 /** `#123` in a description or a comment is a link to card 123. The server and the web page have the same rule. */
+/** `@anna` tells Anna about the text. The server and the web page have the same rule. */
+private const val PERSON = """(?<![\p{L}\p{N}_@/.+-])@([a-zA-Z0-9_.-]*[a-zA-Z0-9])"""
+private const val CARD = """(?<![\p{L}\p{N}_#&/])#([0-9]{1,15})(?![\p{L}\p{N}_])"""
+
 data class Mention(val range: IntRange, val id: Long)
 
-val MENTION = Regex("""(?<![\p{L}\p{N}_#&/])#([0-9]{1,15})(?![\p{L}\p{N}_])""")
+private val MENTION = Regex(CARD)
+
+/** A card in the first group, or a person in the second one. */
+val LINKS = Regex("$CARD|$PERSON")
 
 fun mentions(text: String): List<Mention> =
     MENTION.findAll(text).map { Mention(it.range, it.groupValues[1].toLong()) }.toList()

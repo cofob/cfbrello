@@ -1,5 +1,5 @@
 use axum::response::{IntoResponse, Response};
-use http::{StatusCode, Uri, header};
+use http::{HeaderValue, StatusCode, Uri, header};
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
@@ -26,5 +26,10 @@ pub async fn serve(uri: Uri) -> Response {
     };
     // The names in assets/ contain a hash of the content.
     let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
-    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], file.data).into_response()
+    let mut response = ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], file.data).into_response();
+    // These addresses are secrets, so no search engine may show them. `web/public/_headers` has the same for Cloudflare.
+    if ["/p/", "/invite/"].iter().any(|secret| uri.path().starts_with(secret)) {
+        response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    }
+    response
 }

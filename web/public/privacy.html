@@ -12,22 +12,25 @@
   </head>
   <body>
     <h1>Privacy</h1>
-    <p>cfbrello is a personal kanban board. This installation has one user, its owner. Other people cannot sign in.</p>
+    <p>cfbrello is a kanban board for some people and their teams. Only people with an invitation can sign in.</p>
+    <h2>Your account</h2>
+    <p>At the sign-in, cfbrello gets your ID, your name, your user name, and your verified email address from the identity provider of this installation. People in your teams and on your boards see your name and your user name. Only the administrators of the site also see the email address. cfbrello uses it only for notifications, which you can switch off, and it sends invitations to addresses that people enter.</p>
+    <p>Only you see your Inbox and your own boards. Members of a team see the boards of the team. An administrator of a board can make it public, and then everybody with the link can read it. Comments, names, and the history are not public unless the administrator shows them.</p>
     <h2>Data from Google</h2>
-    <p>If the owner connects a Google account, cfbrello uses it only for these functions:</p>
+    <p>If you connect your Google account, cfbrello uses it only for these functions:</p>
     <ul>
       <li>It creates the calendar "cfbrello" and keeps cards with a time there as events.</li>
-      <li>It keeps cards with a date as tasks in Google Tasks, and adds new tasks to the board as cards.</li>
+      <li>It keeps cards with a date as tasks in Google Tasks, and adds new tasks to your Inbox as cards. Cards of teams go there only if you work on them.</li>
       <li>It reads the list of calendars and their events to show them in the planner. It does not store these events.</li>
-      <li>If the owner chooses a board for a calendar, it stores the next events of this calendar as cards: their titles, times, places, descriptions, and links.</li>
+      <li>If you choose a board for a calendar, it stores the next events of this calendar as cards: their titles, times, places, descriptions, and links. Everybody who sees the board sees these cards, but not the links.</li>
     </ul>
     <p>The database of this installation contains the cards, the connection between cards and their events or tasks, the IDs of the calendars and their boards, and a token for the access to Google.</p>
     <h2>Who gets the data</h2>
-    <p>cfbrello does not sell data, does not show advertisements, and does not use data to train AI models. Only the hosting provider of this installation processes the data. If the owner connects an assistant over MCP, it can read the cards, also those that came from Google Tasks, from the calendar "cfbrello", or from a calendar with a board. It cannot read the other calendars.</p>
+    <p>cfbrello does not sell data, does not show advertisements, and does not use data to train AI models. Only the hosting provider of this installation processes the data. If you connect an assistant over MCP, it can read the cards that you can see, also those that came from Google Tasks, from the calendar "cfbrello", or from a calendar with a board. It cannot read the other calendars.</p>
     <p>The use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
     <h2>The app for Android</h2>
     <p>The app keeps a copy of the boards, changes that are not sent yet, and a token for this installation on the phone. The token is encrypted, and backups do not contain this data. The app sends data only to this installation, without analytics or crash reports. When you remove the app, its data on the phone is deleted.</p>
     <h2>End of the access</h2>
-    <p>"Disconnect" in the settings deletes the token and ends the access. It is also possible in the <a href="https://myaccount.google.com/connections">Google account</a>. The owner can delete cards from the archive at any time.</p>
+    <p>"Disconnect" in the settings deletes the token and ends the access. It is also possible in the <a href="https://myaccount.google.com/connections">Google account</a>. You can delete cards of your own boards from the archive at any time. The administrators of the site can delete your account with your Inbox and your own boards.</p>
   </body>
 </html>

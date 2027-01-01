@@ -25,7 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/011_users.sql"),
 ];
 
-/// One connection is enough for one person.
+/// One connection is enough for some teams.
 #[derive(Clone)]
 pub struct Database(Arc<Mutex<Connection>>);
 

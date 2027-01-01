@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +75,7 @@ import dev.cofob.cfbrello.data.Look
 import dev.cofob.cfbrello.data.Mark
 import dev.cofob.cfbrello.data.MoveList
 import dev.cofob.cfbrello.data.Picture
+import dev.cofob.cfbrello.data.Role
 import dev.cofob.cfbrello.data.Sort
 import dev.cofob.cfbrello.data.Takes
 import dev.cofob.cfbrello.data.Tone
@@ -124,6 +126,7 @@ fun PageHeader(title: String, actions: @Composable RowScope.() -> Unit = {}) {
     ) {
         CfHeading(title, Modifier.weight(1f), 1, CfHeadingSize.Lg)
         actions()
+        Bell()
         HeaderButton(R.drawable.ic_search, "Search") { nav.search = true }
     }
 }
@@ -143,15 +146,18 @@ private fun AllBoards() {
     val state = LocalState.current
     val metrics = CofobTheme.metrics
     val motion = CofobTheme.motion
-    var creating by remember { mutableStateOf(false) }
+    /** The team for the new board, or null for a board of only this person. */
+    var creating by remember { mutableStateOf<NewBoard?>(null) }
+    val guest = state.boards.filter { board -> board.teamId != null && state.teams.none { it.id == board.teamId } }
+    val own = state.boards.filter { it.teamId == null }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Boards") {
-            if (state.boards.isNotEmpty()) HeaderButton(R.drawable.ic_plus, "New board") { creating = true }
+            if (state.boards.isNotEmpty()) HeaderButton(R.drawable.ic_plus, "New board") { creating = NewBoard(null) }
         }
-        if (state.boards.isEmpty()) {
+        if (state.boards.isEmpty() && state.teams.isEmpty()) {
             Box(Modifier.fillMaxSize(), Alignment.Center) {
                 CfEmptyState("No boards", description = "A board has lists, and a list has cards.", action = {
-                    CfButton({ creating = true }) { Text("Create a board") }
+                    CfButton({ creating = NewBoard(null) }) { Text("Create a board") }
                 })
             }
         }
@@ -162,11 +168,24 @@ private fun AllBoards() {
             horizontalArrangement = Arrangement.spacedBy(metrics.space3),
             verticalArrangement = Arrangement.spacedBy(metrics.space3),
         ) {
-            items(state.boards, { it.id }) { board -> BoardTile(board, Modifier.animateItem(motion.effects(), motion.spatial(), motion.effects())) }
+            fun tiles(boards: List<Board>) = items(boards, { it.id }) { board ->
+                BoardTile(board, Modifier.animateItem(motion.effects(), motion.spatial(), motion.effects()))
+            }
+            tiles(own)
+            state.teams.forEach { team ->
+                item("team-${team.id}", { GridItemSpan(maxLineSpan) }) { TeamHeading(team) { creating = NewBoard(team.id) } }
+                tiles(state.boards.filter { it.teamId == team.id })
+            }
+            if (guest.isNotEmpty()) {
+                item("guest", { GridItemSpan(maxLineSpan) }) { CfHeading("Shared with you", Modifier.padding(top = metrics.space2), 2, CfHeadingSize.Sm) }
+                tiles(guest)
+            }
         }
     }
-    if (creating) BoardDialog(null) { creating = false }
+    creating?.let { BoardDialog(null, it.team) { creating = null } }
 }
+
+private data class NewBoard(val team: Long?)
 
 @Composable
 private fun BoardTile(board: Board, modifier: Modifier) {
@@ -175,7 +194,8 @@ private fun BoardTile(board: Board, modifier: Modifier) {
     val colors = CofobTheme.colors
     val shape = RoundedCornerShape(metrics.radiusXl)
     var renaming by remember { mutableStateOf(false) }
-    CfContextMenu(boardMenu(board), { boardAction(model, board, it.id) { renaming = true } }, "Actions for ${board.name}", modifier) {
+    var sharing by remember { mutableStateOf(false) }
+    CfContextMenu(boardMenu(board), { boardAction(model, board, it.id, { renaming = true }, { sharing = true }) }, "Actions for ${board.name}", modifier) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -203,6 +223,7 @@ private fun BoardTile(board: Board, modifier: Modifier) {
                         if (board.isStrong) colors.textStrong else colors.textMuted,
                         style = CfTypography.textSm,
                     )
+                    if (board.public) Glyph(R.drawable.ic_globe, 14.dp, colors.textMuted, Modifier.padding(metrics.space2).semantics { contentDescription = "Public" })
                     Box(Modifier.weight(1f))
                     StarButton(board)
                 }
@@ -210,6 +231,7 @@ private fun BoardTile(board: Board, modifier: Modifier) {
         }
     }
     if (renaming) BoardDialog(board) { renaming = false }
+    if (sharing) ShareDialog(board) { sharing = false }
 }
 
 /** Text on a strong background needs a quiet surface. */
@@ -241,17 +263,17 @@ private fun colorMenu(selected: Tone) = CfMenuItem(
 
 private fun colorOf(id: String) = Tone.entries.find { "color:${it.name}" == id }
 
-private fun boardMenu(board: Board): List<CfMenuEntry> = listOf(
-    CfMenuItem("star", if (board.starred) "Remove the star" else "Star"),
-    CfMenuItem("rename", "Rename"),
-    colorMenu(board.color),
-    CfMenuItem("archive", "Archive", destructive = true),
-)
+private fun boardMenu(board: Board): List<CfMenuEntry> {
+    val (star, share) = CfMenuItem("star", if (board.starred) "Remove the star" else "Star") to CfMenuItem("share", "Share")
+    if (board.role != Role.Admin) return listOf(star, share)
+    return listOf(star, share, CfMenuItem("rename", "Rename"), colorMenu(board.color), CfMenuItem("archive", "Archive", destructive = true))
+}
 
-private fun boardAction(model: AppModel, board: Board, id: String, rename: () -> Unit) {
+private fun boardAction(model: AppModel, board: Board, id: String, rename: () -> Unit, share: () -> Unit) {
     when (id) {
         "star" -> model.update(board, BoardPatch(starred = !board.starred))
         "rename" -> rename()
+        "share" -> share()
         "archive" -> model.archive(board)
         else -> colorOf(id)?.let { model.update(board, BoardPatch(color = it)) }
     }
@@ -267,46 +289,57 @@ private fun sortOf(id: String) = Sort.entries.find { "sort:${it.name}" == id }
 
 /** The button of the filter in the header of a page. */
 @Composable
-private fun FilterButton(filter: LabelFilter) {
+private fun FilterButton(filter: CardFilter) {
     var open by remember { mutableStateOf(false) }
-    val count = filter.labels.size
+    val count = filter.count
     CfIconButton(
         { open = true },
-        if (count == 0) "Filter by labels" else "Filter by labels ($count)",
+        if (count == 0) "Filter cards" else "Filter cards ($count)",
         variant = if (count == 0) CfButtonVariant.Ghost else CfButtonVariant.Primary,
     ) { Glyph(R.drawable.ic_funnel, 20.dp) }
     if (open) FilterDrawer(filter) { open = false }
 }
 
 @Composable
-private fun FilterDrawer(filter: LabelFilter, onDismiss: () -> Unit) {
+private fun FilterDrawer(filter: CardFilter, onDismiss: () -> Unit) {
     val nav = LocalModel.current.nav
+    val state = LocalState.current
     val chosen = filter.labels
+    val people = state.peopleOf(filter.board)
     fun toggle(id: Long) {
         nav.filter = filter.copy(labels = if (id in chosen) chosen - id else chosen + id)
     }
-    CfDrawer(onDismiss, "Filter by labels", footer = {
-        if (chosen.isNotEmpty()) CfButton({ nav.filter = null }, variant = CfButtonVariant.Ghost) { Text("Show all cards") }
+    fun togglePerson(id: Long) {
+        nav.filter = filter.copy(people = if (id in filter.people) filter.people - id else filter.people + id)
+    }
+    CfDrawer(onDismiss, "Filter cards", footer = {
+        if (filter.count > 0) CfButton({ nav.filter = null }, variant = CfButtonVariant.Ghost) { Text("Show all cards") }
         CfButton(onDismiss) { Text("Done") }
     }) {
         Column(verticalArrangement = Arrangement.spacedBy(CofobTheme.metrics.space1)) {
-            LocalState.current.labels.forEach { label ->
+            if (people.size > 1) {
+                CfHeading("People", level = 2, size = CfHeadingSize.Sm)
+                people.forEach { person -> CfCheckbox(person.id in filter.people, { togglePerson(person.id) }, if (person.id == state.user?.id) "${person.name} (you)" else person.name) }
+                CfCheckbox(NONE in filter.people, { togglePerson(NONE) }, "Nobody")
+                CfHeading("Labels", Modifier.padding(top = CofobTheme.metrics.space3), 2, CfHeadingSize.Sm)
+            }
+            state.labelsFor(filter.board).forEach { label ->
                 CfCheckbox(label.id in chosen, { toggle(label.id) }, Modifier.fillMaxWidth()) { LabelChip(label) }
             }
-            CfCheckbox(NO_LABEL in chosen, { toggle(NO_LABEL) }, "No labels")
+            CfCheckbox(NONE in chosen, { toggle(NONE) }, "No labels")
         }
     }
 }
 
 /** The columns of lists. Their IDs stay when the server gives the real ones, so that nothing jumps. */
 @Composable
-private fun rememberColumns(lists: List<CardList>, filter: LabelFilter): Pair<List<CfBoardColumn>, (String) -> Long> {
+private fun rememberColumns(lists: List<CardList>, filter: CardFilter): Pair<List<CfBoardColumn>, (String) -> Long> {
     val model = LocalModel.current
     val data = LocalData.current
     val state = data.shown
     val names = remember(data.aliases) { data.aliases.entries.associate { (old, new) -> new to old } }
     fun key(id: Long) = (names[id] ?: id).toString()
-    val columns = remember(state.cards, lists, filter, names, state.labels, state.preferences.hideDone, state.preferences.hideCovers) {
+    val columns = remember(state.cards, lists, filter, names, state.labels, state.boards, state.members, state.preferences.hideDone, state.preferences.hideCovers) {
         lists.map { list ->
             val cards = state.visibleCards(list, filter)
             CfBoardColumn(
@@ -317,7 +350,7 @@ private fun rememberColumns(lists: List<CardList>, filter: LabelFilter): Pair<Li
                         key(card.id),
                         card.title,
                         onClick = { model.nav.card = card.id },
-                        menu = { cardMenu(state, card) },
+                        menu = if (state.canEdit(list)) ({ cardMenu(state, card) }) else null,
                         onMenuSelect = { cardAction(model, card, it.id) },
                         media = if (card.cover == null || state.preferences.hideCovers) null else ({ Cover(card) }),
                         showLabel = false,
@@ -332,7 +365,7 @@ private fun rememberColumns(lists: List<CardList>, filter: LabelFilter): Pair<Li
 }
 
 /** The Inbox next to a board shows all its cards, so that they can go there. */
-private fun AppState.visibleCards(list: CardList, filter: LabelFilter?): List<Card> {
+private fun AppState.visibleCards(list: CardList, filter: CardFilter?): List<Card> {
     val own = filter?.takeIf { it.board == list.boardId }
     return cardsOf(list).filter { (!preferences.hideDone || !it.done) && own?.passes(it) != false }
 }
@@ -349,7 +382,7 @@ fun InboxPage() {
             Column(
                 INBOX.toString(),
                 Modifier.widthIn(max = 576.dp).padding(CofobTheme.metrics.space3),
-                emptyLabel = if (filter.labels.isEmpty()) "Nothing here" else "No cards with these labels",
+                emptyLabel = if (filter.count == 0) "Nothing here" else "No cards for this filter",
                 header = { ListHeader(inbox, filter) },
                 footer = { NewCard(inbox, filter) },
             )
@@ -364,7 +397,7 @@ private fun BoardPage(id: Long) {
     val board = state.board(model.repository.resolve(id))
     if (board == null) {
         Box(Modifier.fillMaxSize(), Alignment.Center) {
-            CfEmptyState("No such board", description = "It is archived or deleted.", action = { CfButton({ model.nav.board = null }) { Text("All boards") } })
+            CfEmptyState("No such board", description = "It is archived or deleted, or you have no access.", action = { CfButton({ model.nav.board = null }) { Text("All boards") } })
         }
         return
     }
@@ -383,7 +416,8 @@ private fun BoardPage(id: Long) {
             columns,
             { move -> model.move(resolve(move.id), resolve(move.column), move.before?.let(resolve)) },
             Modifier.fillMaxSize(),
-            { move -> model.perform(MoveList(resolve(move.id), move.before?.let(resolve))) },
+            // Viewers cannot pick up a list.
+            if (state.can(board.id, Role.Editor)) ({ move -> model.perform(MoveList(resolve(move.id), move.before?.let(resolve))) }) else null,
         ) {
             Row {
                 AnimatedVisibility(
@@ -415,7 +449,7 @@ private fun BoardPage(id: Long) {
                         header = { column -> lists.find { it.id == resolve(column.id) }?.let { ListHeader(it, filter) } },
                         footer = { column -> lists.find { it.id == resolve(column.id) }?.let { NewCard(it, filter) } },
                         end = {
-                            AddText("Add a list", "Name of the list", Modifier.quiet(board).widthIn(max = 280.dp)) {
+                            if (state.can(board.id, Role.Editor)) AddText("Add a list", "Name of the list", Modifier.quiet(board).widthIn(max = 280.dp)) {
                                 model.perform(CreateList(temporaryId(), board.id, it))
                             }
                         },
@@ -439,7 +473,7 @@ private const val ASIDE = 0.5f
 private const val ASIDE_ALPHA = 0.45f
 
 @Composable
-private fun BoardHeader(board: Board, filter: LabelFilter, canShowInbox: Boolean) {
+private fun BoardHeader(board: Board, filter: CardFilter, canShowInbox: Boolean) {
     val model = LocalModel.current
     val settings by model.app.settings.values.collectAsState()
     val state = LocalState.current
@@ -448,6 +482,7 @@ private fun BoardHeader(board: Board, filter: LabelFilter, canShowInbox: Boolean
     var acting by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var painting by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(metrics.space2, metrics.space2, metrics.space2, 0.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -476,15 +511,16 @@ private fun BoardHeader(board: Board, filter: LabelFilter, canShowInbox: Boolean
             )
         }
         FilterButton(filter)
-        StarButton(board)
-        HeaderButton(R.drawable.ic_palette, "Background") { painting = true }
+        HeaderButton(if (board.public) R.drawable.ic_globe else R.drawable.ic_share_2, if (board.public) "Share (public)" else "Share") { sharing = true }
+        if (board.role == Role.Admin) HeaderButton(R.drawable.ic_palette, "Background") { painting = true }
         HeaderButton(R.drawable.ic_search, "Search") { model.nav.search = true }
         Box {
             HeaderButton(R.drawable.ic_ellipsis, "Board actions") { acting = true }
-            CfDropdownMenu(acting, { acting = false }, boardMenu(board), { boardAction(model, board, it.id) { renaming = true } })
+            CfDropdownMenu(acting, { acting = false }, boardMenu(board), { boardAction(model, board, it.id, { renaming = true }, { sharing = true }) })
         }
     }
     if (renaming) BoardDialog(board) { renaming = false }
+    if (sharing) ShareDialog(board) { sharing = false }
     if (painting) BackgroundDrawer(board) { painting = false }
 }
 
@@ -571,7 +607,7 @@ private fun Choice(name: String, selected: Boolean, onClick: () -> Unit, onDelet
 }
 
 @Composable
-private fun ListHeader(list: CardList, filter: LabelFilter?) {
+private fun ListHeader(list: CardList, filter: CardFilter?) {
     val model = LocalModel.current
     val metrics = CofobTheme.metrics
     val isInbox = list.id == INBOX
@@ -590,10 +626,10 @@ private fun ListHeader(list: CardList, filter: LabelFilter?) {
         if (list.sortCards != Sort.Manual) {
             Glyph(R.drawable.ic_arrow_up_down, 14.dp, CofobTheme.colors.textMuted, Modifier.semantics { contentDescription = "Sorted: ${list.sortCards.label}" })
         }
-        val count = if (filter == null || filter.labels.isEmpty()) "" else "${LocalState.current.visibleCards(list, filter).size}/"
+        val count = if (filter == null || filter.count == 0) "" else "${LocalState.current.visibleCards(list, filter).size}/"
         Text("$count${list.cardIds.size}", color = CofobTheme.colors.textMuted, style = CfTypography.textSm)
         if (isInbox && filter != null) FilterButton(filter)
-        Box {
+        if (LocalState.current.canEdit(list)) Box {
             CfIconButton({ open = true }, "Actions for ${list.name}", variant = CfButtonVariant.Ghost, size = CfIconButtonSize.Sm) {
                 Glyph(R.drawable.ic_ellipsis, 18.dp)
             }
@@ -637,8 +673,9 @@ private fun ListHeader(list: CardList, filter: LabelFilter?) {
 }
 
 @Composable
-private fun NewCard(list: CardList, filter: LabelFilter?) {
+private fun NewCard(list: CardList, filter: CardFilter?) {
     val model = LocalModel.current
+    if (!LocalState.current.canEdit(list)) return
     // The list can give it a label.
     val labels = LocalState.current.labels.filter { it.id == list.addLabelId }
     AddText("Add a card", "What do you want to do?", Modifier.fillMaxWidth().padding(CofobTheme.metrics.space2)) {
@@ -653,7 +690,7 @@ private fun NewCard(list: CardList, filter: LabelFilter?) {
 @Composable
 private fun ListRules(list: CardList, onDismiss: () -> Unit) {
     val model = LocalModel.current
-    val labels = LocalState.current.labels
+    val labels = LocalState.current.labelsFor(list.boardId)
     var mark by remember { mutableStateOf(list.markCards) }
     var label by remember { mutableStateOf(list.addLabelId ?: 0) }
     var collects by remember { mutableStateOf(list.collectsDone) }

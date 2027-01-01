@@ -51,6 +51,9 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
     val online: StateFlow<Boolean> = mutableOnline.asStateFlow()
     private var listening: Job? = null
 
+    /** The app is on the screen. */
+    val isVisible get() = listening?.isActive == true
+
     override fun onCreate() {
         super.onCreate()
         session = Session(this)
@@ -78,8 +81,8 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
 
     /** Gets and sends all changes. */
     suspend fun synchronize(): SyncResult {
-        val results = listOf(repository.sync(), repository.upload())
-        val result = results.maxBy { it.ordinal }
+        // The first step also finds out whether another person is signed in now.
+        val result = repository.sync().let { if (it == SyncResult.Done) repository.upload() else it }
         if (result == SyncResult.SignedOut && session.account.value != null) session.forget()
         mutableOnline.value = result != SyncResult.Offline
         return result
@@ -136,6 +139,8 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
     suspend fun signOut() {
         session.signOut()
         repository.clear()
+        // The next person has other boards and other notifications.
+        settings.change { it.copy(lastBoard = null, lastNotice = 0) }
     }
 
     /** Pictures of the server need the token. */

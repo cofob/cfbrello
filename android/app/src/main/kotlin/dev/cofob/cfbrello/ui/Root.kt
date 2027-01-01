@@ -68,9 +68,12 @@ import dev.cofob.design.CofobTheme
 import dev.cofob.design.rememberCfToastState
 import kotlin.math.roundToInt
 
-/** @param answer of the browser after a sign-in. */
+/**
+ * @param answer of the browser after a sign-in.
+ * @param target what a notification opens.
+ */
 @Composable
-fun Root(app: App, answer: Uri?, onAnswered: () -> Unit) {
+fun Root(app: App, answer: Uri?, onAnswered: () -> Unit, target: Target? = null, onOpened: () -> Unit = {}) {
     val account by app.session.account.collectAsStateWithLifecycle()
     val shared by app.repository.data.collectAsStateWithLifecycle()
     val settings by app.settings.values.collectAsStateWithLifecycle()
@@ -96,7 +99,7 @@ fun Root(app: App, answer: Uri?, onAnswered: () -> Unit) {
                     when (signedIn) {
                         null -> Unit
                         false -> SignIn(app.session, error)
-                        true -> if (data.base.revision == null) Loading(app) else Workspace(app)
+                        true -> if (data.base.revision == null) Loading(app) else Workspace(app, target, onOpened)
                     }
                 }
             }
@@ -114,7 +117,7 @@ private fun Loading(app: App) {
 }
 
 @Composable
-internal fun Workspace(app: App) {
+internal fun Workspace(app: App, target: Target? = null, onOpened: () -> Unit = {}) {
     val state = LocalState.current
     val nav = rememberSaveable(saver = Nav.Saver) {
         val last = app.settings.values.value.lastBoard?.takeIf { state.board(it) != null }
@@ -130,6 +133,11 @@ internal fun Workspace(app: App) {
     val scope = rememberCoroutineScope()
     val model = remember { AppModel(app, nav, toasts, confirm, scope) }
     LaunchedEffect(nav.board) { nav.board?.let { board -> if (board > 0) app.settings.change { it.copy(lastBoard = board) } } }
+    LaunchedEffect(target) {
+        if (target == null) return@LaunchedEffect
+        nav.open(target.board, target.card)
+        onOpened()
+    }
     CompositionLocalProvider(LocalModel provides model) {
         BackHandler(nav.page != Page.Boards && nav.card == null) { nav.page = Page.Boards }
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -152,6 +160,7 @@ internal fun Workspace(app: App) {
                 Morph(nav.card, { model.boundsOf("card-$it") }, nav::back, swipe = swipe) { CardScreen(it, Modifier.statusBarsPadding().imePadding()) }
             }
             if (nav.search) Search()
+            if (nav.notices) Notices()
             nav.draft?.let { QuickAdd(it) }
             CfToastHost(toasts, Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = 72.dp))
             CfConfirmHost(confirm)

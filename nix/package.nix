@@ -30,7 +30,7 @@ rustPlatform.buildRustPackage {
   doCheck = false;
 
   meta = {
-    description = "Kanban board for one person, with an MCP server";
+    description = "Kanban board for you and your teams, with an MCP server";
     homepage = "https://github.com/cofob/cfbrello";
     mainProgram = "cfbrello";
   };

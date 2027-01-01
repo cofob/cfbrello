@@ -496,6 +496,28 @@ async fn a_disabled_person_is_out_at_once() {
 }
 
 #[tokio::test]
+async fn an_open_stream_ends_with_the_access() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    let service = Service::start().await;
+    let team = service.team("Band").await;
+    let (_, list) = service.team_board(team).await;
+    let anna = service.join("anna", json!({ "team_id": team })).await;
+    let id = anna.id().await;
+    let after = anna.get("/api/me").await["revision"].as_i64().unwrap();
+    let events = anna.request(Method::GET, &format!("/api/events?after={after}"));
+    let mut stream = events.send().await.unwrap().bytes_stream();
+    let disable = service.request(Method::PATCH, &format!("/api/accounts/{id}")).json(&json!({ "disabled": true }));
+    assert!(disable.send().await.unwrap().status().is_success());
+    service.post("/api/cards", json!({ "list_id": list, "title": "Song" })).await;
+    let mut text = String::new();
+    while let Ok(Some(Ok(chunk))) = tokio::time::timeout(Duration::from_secs(3), stream.next()).await {
+        text += std::str::from_utf8(&chunk).unwrap();
+    }
+    assert!(!text.contains("cards"), "{text}");
+}
+
+#[tokio::test]
 async fn comments_belong_to_their_authors() {
     let service = Service::start().await;
     let team = service.team("Band").await;

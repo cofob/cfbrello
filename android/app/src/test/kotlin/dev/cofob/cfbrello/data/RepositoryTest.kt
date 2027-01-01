@@ -280,4 +280,34 @@ class RepositoryTest {
         repository.sync()
         assertSame()
     }
+
+    @Test
+    fun teamsWorkWithoutAConnection() = runBlocking {
+        val body = JsonObject(mapOf("name" to JsonPrimitive("Band"), "color" to JsonPrimitive("blue")))
+        val team = other.post<Team>("/teams", body).id
+        sync()
+        val me = shown.user!!.id
+        assertTrue(shown.teams.any { it.id == team && it.admin })
+        broken = { Broken.Before }
+        val (board, list, label, card) = List(4) { temporaryId() }
+        listOf(
+            CreateBoard(board, "Songs", Tone.Blue, team),
+            CreateList(list, board, "Open"),
+            CreateLabel(label, "Loud", Tone.Red, team),
+            CreateCard(card, list, "Song", labelIds = listOf(label)),
+            UpdateCard(card, CardPatch(assigneeIds = listOf(me))),
+            CreateComment(temporaryId(), card, "Hello @owner", ""),
+            WatchCard(card, false),
+        ).forEach(repository::perform)
+        sync()
+        broken = { null }
+        assertEquals(SyncResult.Done, sync())
+        assertSame()
+        val saved = shown.cards[repository.resolve(card)]!!
+        assertEquals(listOf(me) to team, saved.assignees.map { it.id } to saved.labels.single().teamId)
+        assertTrue(!saved.watching && shown.isMine(saved.discussion.single()))
+        assertEquals(listOf(me), shown.peopleOf(repository.resolve(board)).map { it.id })
+        // The server decides about the boards of a team.
+        assertEquals(Role.Admin, shown.board(repository.resolve(board))!!.role)
+    }
 }
