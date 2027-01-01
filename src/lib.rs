@@ -16,6 +16,7 @@ mod oauth;
 mod people;
 pub mod platform;
 mod public;
+pub mod push;
 mod secret;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod server;
@@ -43,6 +44,7 @@ pub fn routes(app: App) -> Router {
     let api = api::router()
         .merge(people::router())
         .merge(notify::router())
+        .merge(push::router())
         .fallback(|| async { error::Error::NotFound })
         .layer(user.clone());
     let google = google::router().route_layer(user.clone());

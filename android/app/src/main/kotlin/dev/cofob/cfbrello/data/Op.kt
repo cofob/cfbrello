@@ -222,8 +222,9 @@ data class CheckItem(val cardId: Long, val id: Long, val done: Boolean) : Op {
     override val card get() = cardId
 }
 
+/** @param withFiles uploads follow, so the text can be empty. */
 @Serializable @SerialName("comment.create")
-data class CreateComment(val id: Long, val cardId: Long, val body: String, val at: String) : Op {
+data class CreateComment(val id: Long, val cardId: Long, val body: String, val at: String, val withFiles: Boolean = false) : Op {
     override fun withId(old: Long, new: Long) = copy(cardId = cardId.swap(old, new))
     override val creates get() = id
     override val needs get() = listOf(cardId)
@@ -244,7 +245,10 @@ data class DeleteComment(val cardId: Long, val id: Long) : Op {
     override val card get() = cardId
 }
 
-/** @param path the copy of the file in the storage of the app. */
+/**
+ * @param commentId the comment that gets the file, or null for the card itself.
+ * @param path the copy of the file in the storage of the app.
+ */
 @Serializable @SerialName("file.upload")
 data class UploadFile(
     val id: Long,
@@ -253,10 +257,11 @@ data class UploadFile(
     val mime: String,
     val size: Long,
     val path: String,
+    val commentId: Long? = null,
 ) : Op {
-    override fun withId(old: Long, new: Long) = copy(cardId = cardId.swap(old, new))
+    override fun withId(old: Long, new: Long) = copy(cardId = cardId.swap(old, new), commentId = commentId?.swap(old, new))
     override val creates get() = id
-    override val needs get() = listOf(cardId)
+    override val needs get() = listOfNotNull(cardId, commentId)
     override val card get() = cardId
 }
 

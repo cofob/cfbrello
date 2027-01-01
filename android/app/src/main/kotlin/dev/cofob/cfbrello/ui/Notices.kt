@@ -152,6 +152,7 @@ internal fun NoticeSettings() {
     val state = LocalState.current
     val metrics = CofobTheme.metrics
     val settings by model.app.settings.values.collectAsState()
+    val isFast by model.app.push.isActive.collectAsState()
     var mail by remember { mutableStateOf<MailChoice?>(null) }
     LaunchedEffect(Unit) { model.online { mail = it.get("/mail") } }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
@@ -166,7 +167,8 @@ internal fun NoticeSettings() {
                 else model.app.settings.change { it.copy(notify = on) }
             },
             "Notifications on this device",
-            description = "They can come up to 15 minutes later, or after some hours when the battery is low.",
+            description = if (isFast) "Google only wakes the app. The notifications come from your server."
+            else "They can come up to 15 minutes later, or after some hours when the battery is low.",
         )
         CfHeading("Mails", level = 2, size = CfHeadingSize.Sm)
         val choice = mail

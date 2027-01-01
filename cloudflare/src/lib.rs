@@ -3,11 +3,11 @@
 use axum::body::Body;
 use cfbrello::{
     app::{App, State},
-    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google},
+    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google, Push},
     db::Db,
     google, notify,
     platform::{Blobs, Cache, Database, Http, Mailer, Signal},
-    routes, with_headers,
+    push, routes, with_headers,
 };
 use tower_service::Service;
 use url::Url;
@@ -30,9 +30,16 @@ async fn fetch(request: HttpRequest, env: Env, context: Context) -> Result<http:
     let response = with_headers(routes(app.clone())).call(request).await?;
     if changes {
         // The answer does not wait for Google.
+        context.wait_until(wake_phones(app.clone()));
         context.wait_until(sync_google(app));
     }
     Ok(response)
+}
+
+async fn wake_phones(app: App) {
+    if let Err(error) = push::run(&app).await {
+        console_error!("waking of phones failed: {error:?}");
+    }
 }
 
 async fn sync_google(app: App) {
@@ -56,6 +63,7 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _context: ScheduleContext) 
                 console_error!("sending of notifications failed: {error:?}");
             }
             sync_google(app.clone()).await;
+            wake_phones(app.clone()).await;
             app.clean_up().await.map_err(|error| format!("{error:?}"))
         }
         Err(error) => Err(error.to_string()),
@@ -79,6 +87,12 @@ fn open(env: Env, origin: &str) -> Result<App> {
             var("CFBRELLO_GOOGLE_CLIENT_SECRET"),
             var("CFBRELLO_GOOGLE_API"),
         ),
+        // A wrong file must not stop the whole site.
+        push: Push::new(var("CFBRELLO_FCM_SERVICE_ACCOUNT"), var("CFBRELLO_FCM_APP"), var("CFBRELLO_FCM_API"))
+            .unwrap_or_else(|error| {
+                console_error!("the configuration of Firebase is wrong: {error:#}");
+                None
+            }),
     };
     Ok(App::new(State {
         config: config.check().map_err(|error| error.to_string())?,

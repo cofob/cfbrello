@@ -14,6 +14,34 @@ use tokio::{
     sync::Mutex,
 };
 
+/// The two files of Firebase, for the mock of Google.
+fn firebase(google: &str) -> (String, String) {
+    use rsa::{
+        PrivateKey,
+        pkcs1::DecodeRsaPrivateKey,
+        pkcs8::{EncodePrivateKey, LineEnding},
+    };
+    let key = PrivateKey::from_pkcs1_pem(include_str!("../../examples/mock_oidc.pem")).unwrap();
+    let account = json!({
+        "project_id": "board-push",
+        "client_email": "push@example.com",
+        "private_key": *key.to_pkcs8_pem(LineEnding::LF).unwrap(),
+        "private_key_id": "1",
+        "token_uri": format!("{google}/fcm/token"),
+    });
+    let app = json!({
+        "project_info": { "project_number": "123", "project_id": "board-push" },
+        "client": [{
+            "client_info": {
+                "mobilesdk_app_id": "1:123:android:1",
+                "android_client_info": { "package_name": "dev.cofob.cfbrello" },
+            },
+            "api_key": [{ "current_key": "key" }],
+        }],
+    });
+    (account.to_string(), app.to_string())
+}
+
 pub enum Backend {
     Server {
         app: App,
@@ -42,6 +70,13 @@ impl Backend {
         let options = options.into_iter().chain(["--max-upload-mb=1", "--data-dir", data]);
         let options = options.chain(["--google-client-id=id", "--google-client-secret=secret", "--google-api", google]);
         let options = options.chain(["--smtp-url", smtp, "--mail-from", "cfbrello <board@example.com>"]);
+        let files = [dir.path().join("account.json"), dir.path().join("app.json")];
+        let (account, app) = firebase(google);
+        std::fs::write(&files[0], account).unwrap();
+        std::fs::write(&files[1], app).unwrap();
+        let fcm = format!("{google}/fcm");
+        let options = options.chain(["--fcm-service-account-file", files[0].to_str().unwrap()]);
+        let options = options.chain(["--fcm-app-file", files[1].to_str().unwrap(), "--fcm-api", &fcm]);
         let app = Options::parse_from(options).open().unwrap();
         let server = router(app.clone());
         tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
@@ -49,7 +84,11 @@ impl Backend {
     }
 
     async fn worker(url: String, port: u16, issuer: &str, google: &str, owner: &str) -> Self {
+        let (account, app) = firebase(google);
         let variables = json!({
+            "CFBRELLO_FCM_SERVICE_ACCOUNT": account,
+            "CFBRELLO_FCM_APP": app,
+            "CFBRELLO_FCM_API": format!("{google}/fcm"),
             "CFBRELLO_OIDC_ISSUER": issuer,
             "CFBRELLO_OWNER_SUB": owner,
             "CFBRELLO_GOOGLE_API": google,

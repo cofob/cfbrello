@@ -19,7 +19,7 @@ use tower_http::cors::CorsLayer;
 use crate::app::App;
 
 pub use authorize::{connections, consent, decide, disconnect};
-pub use bearer::{Access, app_user, is_active, require_token};
+pub use bearer::{Access, app_grant, is_active, require_token};
 
 pub const READ: &str = "read";
 pub const READ_WRITE: &str = "read write";

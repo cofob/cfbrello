@@ -86,8 +86,14 @@ async fn access(app: &App, hash: &str) -> Result<Option<Access>> {
     Ok(Some(Access { grant: found.id, actor, write: found.scope == READ_WRITE }))
 }
 
-/// The person behind a request with a token of the app. With each use, its time starts again.
-pub async fn app_user(app: &App, headers: &HeaderMap) -> Result<Option<i64>> {
+/// The approval of the app, and its person.
+pub struct AppGrant {
+    pub id: i64,
+    pub user: i64,
+}
+
+/// The approval behind a request with a token of the app. With each use, its time starts again.
+pub async fn app_grant(app: &App, headers: &HeaderMap) -> Result<Option<AppGrant>> {
     #[derive(Deserialize)]
     struct Found {
         id: i64,
@@ -108,7 +114,7 @@ pub async fn app_user(app: &App, headers: &HeaderMap) -> Result<Option<i64>> {
             ])
             .await?;
     }
-    Ok(Some(found.user_id))
+    Ok(Some(AppGrant { id: found.id, user: found.user_id }))
 }
 
 /// Whether the person still allows the client. Long streams ask this again.

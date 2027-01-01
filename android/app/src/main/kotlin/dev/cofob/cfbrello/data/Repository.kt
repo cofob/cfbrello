@@ -125,8 +125,11 @@ class Repository(private val dao: AppDao, private val scope: CoroutineScope, pri
     fun resolve(id: Long): Long = data.value.aliases[id] ?: id
 
     /** Shows a change and puts it into the queue. */
-    fun perform(change: Op) = change { data ->
-        val op = data.aliases.entries.fold(change) { op, (old, new) -> op.withId(old, new) }
+    fun perform(change: Op) = change { old ->
+        val op = old.aliases.entries.fold(change) { op, (old, new) -> op.withId(old, new) }
+        val lost = if (op is DeleteComment) old.uploadsFor(op.id) else emptyList()
+        lost.forEach { File((it.op as UploadFile).path).delete() }
+        val data = if (lost.isEmpty()) old else old.copy(queue = old.queue - lost.toSet())
         val last = data.queue.lastOrNull()?.takeIf { it.isReady && !it.sent }
         val merged = last?.let { merge(it.op, op) }
         if (merged != null) {
@@ -149,8 +152,10 @@ class Repository(private val dao: AppDao, private val scope: CoroutineScope, pri
     /** Takes a refused change or an upload out of the queue. */
     fun discard(seq: Long) = change { data ->
         val gone = data.queue.find { it.seq == seq } ?: return@change data
-        (gone.op as? UploadFile)?.let { File(it.path).delete() }
-        data.copy(queue = data.queue - gone).refreshed()
+        // Files for a comment or a card that never comes have no place either.
+        val lost = gone.op.creates?.let { data.uploadsFor(it) }.orEmpty() + gone
+        lost.forEach { pending -> (pending.op as? UploadFile)?.let { File(it.path).delete() } }
+        data.copy(queue = data.queue - lost.toSet()).refreshed()
     }
 
     fun retry(seq: Long) = edit(seq) { it.copy(error = null) }
@@ -299,10 +304,10 @@ class Repository(private val dao: AppDao, private val scope: CoroutineScope, pri
         val api = api() ?: return SyncResult.SignedOut
         uploading.withLock {
             while (true) {
-                val next = data.value.queue.find { it.isReady && it.op is UploadFile && it.op.cardId > 0 } ?: return SyncResult.Done
+                val next = data.value.queue.find { it.isReady && it.op is UploadFile && it.op.needs.all { id -> id > 0 } } ?: return SyncResult.Done
                 val op = next.op as UploadFile
                 try {
-                    val file = api.upload(serializer<Attachment>(), "/cards/${op.cardId}/attachments", op.name, File(op.path), op.mime, next.key) { part ->
+                    val file = api.upload(serializer<Attachment>(), if (op.commentId == null) "/cards/${op.cardId}/attachments" else "/comments/${op.commentId}/attachments", op.name, File(op.path), op.mime, next.key) { part ->
                         mutableProgress.update { it + (op.id to part) }
                     }
                     change(op.id to file.id) { data ->
@@ -346,6 +351,8 @@ class Repository(private val dao: AppDao, private val scope: CoroutineScope, pri
         const val GONE = "It does not exist anymore"
     }
 }
+
+private fun Data.uploadsFor(id: Long) = queue.filter { it.op is UploadFile && id in it.op.needs }
 
 private val Op.isDelete get() = this is DeleteChecklist || this is DeleteComment || this is DeleteFile || this is DeleteLabel
 

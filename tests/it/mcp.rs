@@ -397,7 +397,8 @@ async fn agents_work_with_people() {
     let client = connect(&service, true, ProtocolVersion::V_2025_11_25).await;
     let notices = ok(&client, "list_notifications", json!({})).await;
     // The newest is first. A comment without a text has none here either.
-    let kinds: Vec<_> = notices["notifications"].as_array().unwrap().iter().map(|one| one["kind"].as_str().unwrap()).collect();
+    let kinds: Vec<_> =
+        notices["notifications"].as_array().unwrap().iter().map(|one| one["kind"].as_str().unwrap()).collect();
     assert_eq!((kinds, &notices["unread"]), (vec!["commented", "assigned"], &json!(2)));
     assert_eq!(notices["notifications"][0]["text"], Value::Null);
     // The agent of another person has its own name and that of the person.

@@ -30,7 +30,13 @@ fun reduce(state: AppState, op: Op): AppState = when (op) {
     is UpdateComment -> state.edit(op.cardId) { card ->
         card.copy(discussion = card.discussion.map { if (it.id == op.id) it.copy(body = op.body, editedAt = op.at) else it })
     }
-    is DeleteComment -> state.edit(op.cardId) { card -> card.copy(discussion = card.discussion.filter { it.id != op.id }) }
+    is DeleteComment -> state.edit(op.cardId) { card -> 
+        card.copy(
+            discussion = card.discussion.filter { it.id != op.id },
+            files = card.files.filter { it.commentId != op.id },
+            cover = card.cover.takeIf { cover -> card.files.none { it.id == cover && it.commentId == op.id } },
+        )
+    }
     // The card shows an upload with its progress, so it is not an attachment yet.
     is UploadFile -> state
     is DeleteFile -> state.edit(op.cardId) { card ->

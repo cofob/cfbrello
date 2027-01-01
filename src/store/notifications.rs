@@ -207,6 +207,7 @@ impl Store {
             MAIL_DELAY,
             json!(people).to_string()
         ));
+        self.wake_phones(&people);
         self.touch_users(people);
     }
 

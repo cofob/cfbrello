@@ -16,6 +16,7 @@ mod mentions;
 mod model;
 mod notifications;
 mod people;
+mod push;
 mod sync;
 
 use std::{
@@ -35,6 +36,7 @@ pub use google::*;
 pub use model::*;
 pub use notifications::*;
 pub use people::*;
+pub use push::{Waiting, take_waiting, try_later};
 pub use sync::Snapshot;
 
 use crate::{

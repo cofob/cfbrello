@@ -11,6 +11,7 @@ mod mock_oidc;
 mod notices;
 mod oauth;
 mod people;
+mod push;
 mod smtp;
 
 use backend::Backend;
@@ -75,6 +76,10 @@ impl Service {
         let provider = self.http.get(format!("{}&account={account}", location(&login))).send().await.unwrap();
         let request = self.http.get(location(&provider)).header(header::COOKIE, cookie(&login, "cfbrello-login"));
         request.send().await.unwrap()
+    }
+
+    async fn sign_in_cookie(&self, account: &str) -> String {
+        cookie(&self.sign_in_as(account, "return_to=/").await, "cfbrello-session")
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {

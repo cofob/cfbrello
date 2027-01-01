@@ -96,6 +96,22 @@ You hear about cards that people give you, about `@name` in a text, about commen
 
 They can also come as mails, and then invitations can too. Everything works without this. For the binary, set `CFBRELLO_MAIL_FROM` and `CFBRELLO_SMTP_URL`, for example `smtps://mail.example.com`, and if necessary `CFBRELLO_SMTP_USER` and `CFBRELLO_SMTP_PASSWORD`. On Cloudflare, add your domain to [Email Service](https://developers.cloudflare.com/email-service/), enable `send_email` in `cloudflare/wrangler.jsonc`, and set `CFBRELLO_MAIL_FROM`. The Free plan sends only to verified addresses of your Cloudflare account. Settings → Notifications has a test mail.
 
+### Notifications on Android
+
+Without more configuration, the app looks for notifications every 15 minutes. With Firebase, they come at once. Firebase only wakes the app: the message has no text, no names, and no IDs of cards, and the app gets the notifications from your server.
+
+1. In the [Firebase console](https://console.firebase.google.com/), create a project without Google Analytics, and add an Android app with the package name `dev.cofob.cfbrello`. Download `google-services.json`.
+2. In Project settings → Service accounts, generate a new private key. In Google Cloud, this account needs only the role "Firebase Cloud Messaging API Admin".
+3. For the binary, set `CFBRELLO_FCM_APP_FILE` and `CFBRELLO_FCM_SERVICE_ACCOUNT_FILE` to the paths of these two files. On Cloudflare, store their contents as secrets:
+
+```sh
+cd cloudflare
+npx wrangler secret put CFBRELLO_FCM_APP < google-services.json
+npx wrangler secret put CFBRELLO_FCM_SERVICE_ACCOUNT < service-account.json
+```
+
+The app gets the keys of the project from the server after the sign-in, so the same APK works with all servers. Switch on the notifications in the settings of the app.
+
 ## Archive
 
 In the automations of a list, set after how many days its cards go to the archive. The time starts when a card comes into the list. The archive has a search and filters, and you can restore or delete things there.

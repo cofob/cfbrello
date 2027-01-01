@@ -244,6 +244,33 @@ class RepositoryTest {
     }
 
     @Test
+    fun aCommentCanHaveFiles() = runBlocking {
+        val card = card("Comment")
+        fun file() = File.createTempFile("upload", ".txt").apply { writeText("text") }
+        val (first, second) = file() to file()
+        val comment = temporaryId()
+        repository.perform(CreateComment(comment, card.id, "", "2027-01-01T00:00:00Z", withFiles = true))
+        repository.perform(UploadFile(temporaryId(), card.id, "a.txt", "text/plain", 4, first.path, comment))
+        // The comment must be on the server before its file.
+        assertEquals(SyncResult.Done, repository.upload())
+        assertTrue(first.exists())
+        assertEquals(SyncResult.Done, repository.sync())
+        assertEquals(SyncResult.Done, repository.upload())
+        assertEquals(SyncResult.Done, repository.sync())
+        assertSame()
+        val new = shown.cards[card.id]!!
+        assertEquals(new.discussion.single().id, new.files.single().commentId)
+        // A file that waits goes away with its comment.
+        repository.perform(UploadFile(temporaryId(), card.id, "b.txt", "text/plain", 4, second.path, new.discussion.single().id))
+        repository.perform(DeleteComment(card.id, new.discussion.single().id))
+        assertTrue(!second.exists())
+        assertEquals(emptyList<Attachment>(), shown.cards[card.id]!!.files)
+        repository.sync()
+        assertEquals(SyncResult.Done, repository.upload())
+        assertSame()
+    }
+
+    @Test
     fun typingSendsOnlyTheLastText() {
         val card = card("Typing")
         broken = { Broken.Before }

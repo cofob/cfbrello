@@ -213,6 +213,8 @@ data class Attachment(
     val mime: String,
     val size: Long,
     val createdAt: String = "",
+    /** The comment with this file. Null for a file of the card itself. */
+    val commentId: Long? = null,
 ) {
     val isPicture get() = mime in PICTURES
 }

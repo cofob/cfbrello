@@ -14,12 +14,12 @@ use url::Url;
 use crate::{
     app::{App, State},
     assets,
-    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google},
+    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google, Push},
     db::Db,
     google::{self, Progress},
     notify,
     platform::{Blobs, Cache, Database, Http, Mailer, S3, Signal},
-    routes, with_headers,
+    push, routes, with_headers,
 };
 
 /// A kanban board for you and your teams. The environment variables are the usual way to configure it.
@@ -59,6 +59,17 @@ pub struct Options {
     /// Another server in place of Google, for tests.
     #[arg(long, env = "CFBRELLO_GOOGLE_API", hide = true)]
     pub google_api: Option<String>,
+
+    /// Key of a service account that can send messages with Firebase, which wake the Android app. Without it, the app
+    /// looks for notifications every 15 minutes.
+    #[arg(long, env = "CFBRELLO_FCM_SERVICE_ACCOUNT_FILE", requires = "fcm_app_file")]
+    pub fcm_service_account_file: Option<PathBuf>,
+    /// The file google-services.json of the same project
+    #[arg(long, env = "CFBRELLO_FCM_APP_FILE", requires = "fcm_service_account_file")]
+    pub fcm_app_file: Option<PathBuf>,
+    /// Another server in place of Firebase, for tests.
+    #[arg(long, env = "CFBRELLO_FCM_API", hide = true)]
+    pub fcm_api: Option<String>,
 
     /// Server for mails: smtps://host for TLS, or smtp://host:587?tls=required for STARTTLS. Without it, people see
     /// notifications only on the site.
@@ -115,6 +126,11 @@ impl Options {
             }
             _ => None,
         };
+        let push =
+            Push::new(secret(None, self.fcm_service_account_file)?, secret(None, self.fcm_app_file)?, self.fcm_api)?;
+        if let Some(push) = &push {
+            push::read_key(&push.account.private_key)?;
+        }
         let config = Config {
             public_url: self.public_url,
             max_upload_mb: self.max_upload_mb,
@@ -127,6 +143,7 @@ impl Options {
                 secret(self.google_client_secret, self.google_client_secret_file)?,
                 self.google_api,
             ),
+            push,
         }
         .check()?;
         Ok(App::new(State {
@@ -184,6 +201,19 @@ pub async fn clean_up(app: App) {
         }
         if let Err(error) = app.clean_up().await {
             tracing::warn!("clean-up failed: {error:?}");
+        }
+    }
+}
+
+/// Wakes phones soon after there is a new notification.
+pub async fn send_pushes(app: App) {
+    let mut changes = app.signal.wait_for_changes(Duration::MAX);
+    loop {
+        if let Err(error) = push::run(&app).await {
+            tracing::warn!("waking of phones failed: {error:?}");
+        }
+        if !changes.wait().await {
+            return;
         }
     }
 }

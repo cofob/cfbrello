@@ -82,6 +82,8 @@ enum Need {
     SiteAdmin,
     /// Everybody who is signed in, for own things.
     Anybody,
+    /// Only the app, and not a browser. See push.rs.
+    App,
     /// Also without a sign-in.
     Public,
 }
@@ -125,6 +127,9 @@ fn routes() -> Vec<(&'static str, &'static str, Value, Need)> {
         ("POST", "/cards/{card}/attachments?name=a.txt", none(), Role(3)),
         // As for the text, only the author adds files to a comment.
         ("POST", "/comments/{comment}/attachments?name=a.txt", none(), Role(5)),
+        ("GET", "/push?package=dev.cofob.cfbrello", none(), Anybody),
+        ("PUT", "/push", json!({ "id": "a" }), App),
+        ("DELETE", "/push", none(), App),
         ("GET", "/backgrounds", none(), Anybody),
         ("GET", "/images/{image}", none(), Role(1)),
         ("POST", "/images?name=a.txt", none(), Anybody),
@@ -203,6 +208,7 @@ fn declared() -> BTreeSet<String> {
         (true, include_str!("../../src/api.rs")),
         (true, include_str!("../../src/people.rs")),
         (true, include_str!("../../src/notify.rs")),
+        (true, include_str!("../../src/push.rs")),
         (false, include_str!("../../src/public.rs")),
         (false, include_str!("../../src/lib.rs")),
         (false, include_str!("../../src/google/mod.rs")),
@@ -334,6 +340,10 @@ async fn each_route_checks_the_role() {
                 status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN && !status.is_server_error(),
                 "{name} {status}"
             );
+            continue;
+        }
+        if need == App {
+            assert_eq!(status(&stranger).await, StatusCode::FORBIDDEN, "{name}");
             continue;
         }
         if path.contains("{old_board}") {

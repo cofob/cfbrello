@@ -13,6 +13,7 @@ import coil3.request.crossfade
 import dev.cofob.cfbrello.data.AppDatabase
 import dev.cofob.cfbrello.data.Repository
 import dev.cofob.cfbrello.data.SyncResult
+import dev.cofob.cfbrello.system.Push
 import dev.cofob.cfbrello.system.SyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -44,6 +46,8 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
         private set
     lateinit var settings: Settings
         private set
+    lateinit var push: Push
+        private set
 
     private val mutableOnline = MutableStateFlow(true)
 
@@ -58,6 +62,7 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
         super.onCreate()
         session = Session(this)
         settings = Settings(this)
+        push = Push(this).apply { start() }
         repository = Repository(AppDatabase.open(this).dao(), scope) { session.api() }
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
@@ -92,6 +97,10 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
     fun listen() {
         listening?.cancel()
         listening = scope.launch {
+            launch {
+                // Also after each return to the app, because the permission can change in the settings of Android.
+                combine(session.account, settings.values.map { it.notify }.distinctUntilChanged()) { _, _ -> }.collect { push.update() }
+            }
             session.account.collect { account ->
                 if (account == null) return@collect
                 var pause = FIRST_PAUSE

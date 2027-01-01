@@ -1,4 +1,4 @@
-use cfbrello::server::{Options, clean_up, router, sync_google};
+use cfbrello::server::{Options, clean_up, router, send_pushes, sync_google};
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
@@ -17,6 +17,10 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(clean_up(app.clone()));
     if app.config.google.is_some() {
         tokio::spawn(sync_google(app.clone()));
+    }
+
+    if app.config.push.is_some() {
+        tokio::spawn(send_pushes(app.clone()));
     }
 
     let shutdown = app.signal.shutdown.clone();

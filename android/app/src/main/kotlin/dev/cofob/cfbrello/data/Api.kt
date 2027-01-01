@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.Callback
@@ -176,7 +177,7 @@ internal suspend fun Api.send(op: Op, key: String, base: AppState): Long? {
         is EditChecklist -> return sendChecklist(op, base)
         is DeleteChecklist -> delete("/checklists/${op.id}")
         is CheckItem -> patch("/items/${op.id}", buildJsonObject { put("done", JsonPrimitive(op.done)) })
-        is CreateComment -> return create("/cards/${op.cardId}/comments", text("body", op.body))
+        is CreateComment -> return create("/cards/${op.cardId}/comments", json.encodeToJsonElement(NewComment(op.body, op.withFiles)).jsonObject)
         is UpdateComment -> patch("/comments/${op.id}", text("body", op.body))
         is DeleteComment -> delete("/comments/${op.id}")
         is UploadFile -> error("Uploads have their own queue")
@@ -200,3 +201,6 @@ private suspend fun Api.sendChecklist(op: EditChecklist, base: AppState): Long? 
     val known = old.items.mapTo(HashSet()) { it.id }
     return answer.items.last { it.id !in known }.id
 }
+
+@Serializable
+private data class NewComment(val body: String, val withFiles: Boolean)

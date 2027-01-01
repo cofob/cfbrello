@@ -1,5 +1,6 @@
 package dev.cofob.cfbrello.ui
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -558,18 +560,19 @@ private fun ChecklistSection(card: Card, list: Checklist, editable: Boolean) {
 }
 
 @Composable
-private fun Attachments(card: Card, editable: Boolean) {
+private fun Attachments(card: Card, editable: Boolean, comment: Long? = null) {
     val model = LocalModel.current
     val metrics = CofobTheme.metrics
     val context = LocalContext.current
     val progress by model.repository.progress.collectAsState()
-    val uploads = LocalData.current.queue.filter { (it.op as? UploadFile)?.cardId == card.id }
-    if (card.files.isEmpty() && uploads.isEmpty()) return
-    val pictures = card.files.filter { it.isPicture }
+    val uploads = LocalData.current.queue.filter { (it.op as? UploadFile)?.let { op -> op.cardId == card.id && op.commentId == comment } == true }
+    val files = card.files.filter { it.commentId == comment }
+    if (files.isEmpty() && uploads.isEmpty()) return
+    val pictures = files.filter { it.isPicture }
     var open by remember { mutableStateOf<Int?>(null) }
     fun url(id: Long) = model.api?.url("/attachments/$id/file")?.toString()
     Column(verticalArrangement = Arrangement.spacedBy(metrics.space2)) {
-        CfHeading("Attachments", level = 2, size = CfHeadingSize.Sm)
+        if (comment == null) CfHeading("Attachments", level = 2, size = CfHeadingSize.Sm)
         if (pictures.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(metrics.space2)) {
                 pictures.forEachIndexed { index, picture ->
@@ -580,7 +583,7 @@ private fun Attachments(card: Card, editable: Boolean) {
                             Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(metrics.radiusMd)).background(CofobTheme.colors.surfaceMuted).clickable { open = index },
                             contentScale = ContentScale.Crop,
                         )
-                        if (editable) CfButton(
+                        if (editable && comment == null) CfButton(
                             { model.update(card, CardPatch(cover = if (card.cover == picture.id) 0 else picture.id)) },
                             variant = CfButtonVariant.Ghost,
                             size = CfSize.Sm,
@@ -594,10 +597,10 @@ private fun Attachments(card: Card, editable: Boolean) {
             uploads.map { pending ->
                 val op = pending.op as UploadFile
                 CfAttachment("upload-${pending.seq}", op.name, op.size, progress = (progress[op.id] ?: 0f).takeIf { pending.error == null }, error = pending.error)
-            } + card.files.map { CfAttachment("${it.id}", it.name, it.size) },
-            onClick = { id -> card.files.find { "${it.id}" == id }?.let { file -> model.online { openFile(context, it, file) } } },
+            } + files.map { CfAttachment("${it.id}", it.name, it.size) },
+            onClick = { id -> files.find { "${it.id}" == id }?.let { file -> model.online { openFile(context, it, file) } } },
             onRemove = if (!editable) null else ({ id ->
-                val file = card.files.find { "${it.id}" == id }
+                val file = files.find { "${it.id}" == id }
                 if (file == null) model.repository.discard(id.substringAfter('-').toLong())
                 else model.ask("Delete ${file.name}?", "This cannot be undone.", "Delete") { model.perform(DeleteFile(card.id, file.id)) }
             }),
@@ -675,6 +678,11 @@ internal fun nameOf(actor: String, author: Person?, me: User?): String {
 @Composable
 private fun Comments(card: Card, role: Role) {
     val model = LocalModel.current
+    val context = LocalContext.current
+    val limit = LocalState.current.maxUpload
+    // Files for the next comment. They go out after its text.
+    var chosen by rememberSaveable(card.id) { mutableStateOf(emptyList<Uri>()) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { chosen = (chosen + it).distinct() }
     val metrics = CofobTheme.metrics
     Column(Modifier.animateContentSize(CofobTheme.motion.spatialLarge()), Arrangement.spacedBy(metrics.space3)) {
         CfHeading("Comments", level = 2, size = CfHeadingSize.Sm)
@@ -683,13 +691,35 @@ private fun Comments(card: Card, role: Role) {
             if (card.discussion.isEmpty()) Text("No comments", color = CofobTheme.colors.textMuted, style = CfTypography.textSm)
         } else CfMessageComposer(
             { body ->
-                model.perform(CreateComment(temporaryId(), card.id, body, now()))
-                true
+                val id = temporaryId()
+                try {
+                    val uploads = chosen.map { prepareUpload(context, card.id, it, limit, id) }
+                    model.perform(CreateComment(id, card.id, body, now(), uploads.isNotEmpty()))
+                    uploads.forEach(model::perform)
+                    chosen = emptyList()
+                    true
+                } catch (error: IOException) {
+                    model.toasts.show(error.message ?: "The file cannot be read", tone = CfTone.Danger)
+                    false
+                }
             },
             Modifier.fillMaxWidth(),
             label = "New comment",
             placeholder = "Write a comment",
             sendLabel = "Add comment",
+            allowEmpty = chosen.isNotEmpty(),
+            header = if (chosen.isEmpty()) null else ({
+                CfAttachmentList(
+                    chosen.map { CfAttachment("$it", context.contentResolver.nameOf(it)) },
+                    onRemove = { id -> chosen = chosen.filter { "$it" != id } },
+                )
+            }),
+            actions = {
+                CfIconButton({ picker.launch(arrayOf("*/*")) }, "Add files to the comment", variant = CfButtonVariant.Ghost, size = CfIconButtonSize.Sm) {
+                    Glyph(R.drawable.ic_paperclip, 16.dp)
+                }
+            },
+            onFiles = { chosen = (chosen + it).distinct() },
             suggestions = rememberCardSuggestions(card),
         )
     }
@@ -722,13 +752,15 @@ private fun CommentRow(card: Card, comment: Comment, role: Role) {
                         rememberTextFieldState(comment.body),
                         "Comment",
                         sendLabel = "Save",
+                        allowEmpty = card.files.any { it.commentId == comment.id },
                         suggestions = rememberCardSuggestions(card),
                     )
                     CfButton({ editing = false }, variant = CfButtonVariant.Ghost, size = CfSize.Sm) { Text("Cancel") }
                 }
             } else {
                 Column {
-                    MarkdownText(card, comment.body)
+                    if (comment.body.isNotEmpty()) MarkdownText(card, comment.body)
+                    Attachments(card, mine || role == Role.Admin, comment.id)
                     Row {
                         if (mine) CfButton({ editing = true }, variant = CfButtonVariant.Ghost, size = CfSize.Sm) { Text("Edit") }
                         if (mine || role == Role.Admin) CfButton({

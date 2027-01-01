@@ -76,7 +76,7 @@ pub async fn require_user(State(app): State<App>, mut request: Request, next: Ne
         return require_browser(State(app), request, next).await;
     }
     // Other sites cannot send this header, so it needs no check of the origin.
-    let user = oauth::app_user(&app, request.headers()).await?.ok_or(Error::Unauthorized)?;
+    let user = oauth::app_grant(&app, request.headers()).await?.ok_or(Error::Unauthorized)?.user;
     request.extensions_mut().insert(Actor::user(user));
     Ok(next.run(request).await)
 }

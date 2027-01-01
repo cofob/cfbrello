@@ -179,7 +179,8 @@ private fun CardFacts(card: Card) {
     val metrics = CofobTheme.metrics
     val due = Due.parse(card.due)
     val items = card.checklists.flatMap { it.items }
-    if (due == null && card.description.isEmpty() && items.isEmpty() && card.discussion.isEmpty() && card.files.isEmpty() && card.assignees.isEmpty()) return
+    val files = card.files.count { it.commentId == null }
+    if (due == null && card.description.isEmpty() && items.isEmpty() && card.discussion.isEmpty() && files == 0 && card.assignees.isEmpty()) return
     FlowRow(horizontalArrangement = Arrangement.spacedBy(metrics.space3), verticalArrangement = Arrangement.spacedBy(metrics.space1)) {
         if (due != null) DueBadge(card)
         if (card.description.isNotEmpty()) Fact(R.drawable.ic_text_align_start, null, modifier = Modifier.semantics { contentDescription = "Has a description" })
@@ -195,8 +196,8 @@ private fun CardFacts(card: Card) {
         if (card.discussion.isNotEmpty()) {
             Fact(R.drawable.ic_message_square, "${card.discussion.size}", modifier = Modifier.semantics { contentDescription = "Comments" })
         }
-        if (card.files.isNotEmpty()) {
-            Fact(R.drawable.ic_paperclip, "${card.files.size}", modifier = Modifier.semantics { contentDescription = "Attachments" })
+        if (files > 0) {
+            Fact(R.drawable.ic_paperclip, "$files", modifier = Modifier.semantics { contentDescription = "Attachments" })
         }
         if (card.assignees.isNotEmpty()) People(card.assignees)
     }

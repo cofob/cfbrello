@@ -195,6 +195,17 @@ CREATE TABLE notification (
 CREATE INDEX notification_user ON notification (user_id, id);
 CREATE INDEX notification_mail ON notification (mail_after) WHERE mail_after IS NOT NULL;
 
+-- Phones that Firebase can wake. A phone goes away with the sign-in of its app.
+CREATE TABLE push_device (
+  grant_id INTEGER PRIMARY KEY REFERENCES oauth_grant ON DELETE CASCADE,
+  -- The installation ID of Firebase.
+  fid TEXT NOT NULL UNIQUE,
+  -- When to wake the phone. NULL if there is nothing new.
+  wake_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX push_device_wake ON push_device (wake_at) WHERE wake_at IS NOT NULL;
+
 -- The same tables for Google as before, but for each person.
 CREATE TABLE google_user (
   user_id INTEGER PRIMARY KEY REFERENCES user ON DELETE CASCADE,

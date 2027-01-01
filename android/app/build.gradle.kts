@@ -85,6 +85,7 @@ dependencies {
     implementation(libs.coil.okhttp)
     implementation(libs.serialization.json)
     implementation(libs.coroutines)
+    implementation(libs.firebase.messaging)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test)
     testImplementation(libs.coroutines.test)
