@@ -4,15 +4,18 @@
   import { ContextMenu, toast } from "@cofob2/design-system-svelte";
   import { archiveUrl } from "../lib/archive";
   import { addDays, today } from "../lib/dates";
+  import { can, labelsFor } from "../lib/access.svelte";
   import { planner } from "../lib/planner.svelte";
   import { cardId, cardUrl, closeCard, go, route } from "../lib/router.svelte";
   import { store } from "../lib/store.svelte";
-  import { colors, type Board, type Card } from "../lib/types";
+  import { colors, type Board, type Card, type LocatedCard } from "../lib/types";
   import BoardDialog from "./BoardDialog.svelte";
+  import ShareDialog from "./ShareDialog.svelte";
 
   let position = $state.raw<MenuPosition | null>(null);
   let target = $state.raw<{ kind: "card" | "board"; id: number } | null>(null);
   let renaming = $state.raw<Board | null>(null);
+  let sharing = $state.raw<Board | null>(null);
 
   function find(element: Element): typeof target {
     const card = element.closest<HTMLElement>("[data-item^=card]");
@@ -55,9 +58,13 @@
       item(id, label, () => update({ due: addDays(today(), days) + (card.due?.slice(10) ?? "") }));
     const labels = card.labels.map(({ id }) => id);
     const toggle = (id: number) => update({ label_ids: labels.includes(id) ? labels.filter((old) => old !== id) : [...labels, id] });
-    const lists = store.lists.filter(({ id }) => id !== card.list_id);
+    const board = "board_id" in card ? (card as LocatedCard).board_id : (store.lists.find(({ id }) => id === card.list_id)?.board_id ?? null);
+    const known = labelsFor(board);
+    const lists = store.lists.filter((list) => list.id !== card.list_id && can(list.board_id, "editor"));
+    const open = { id: "links", items: [...links(cardUrl(card.id)), item("copy", `Copy #${card.id}`, () => copy(`#${card.id}`))] };
+    if (!can(board, "editor")) return [open];
     return [
-      { id: "links", items: [...links(cardUrl(card.id)), item("copy", `Copy #${card.id}`, () => copy(`#${card.id}`))] },
+      open,
       {
         id: "edit",
         items: [
@@ -65,8 +72,8 @@
           {
             id: "labels",
             label: "Labels",
-            disabled: store.labels.length === 0,
-            submenu: store.labels.map(({ id, name }) =>
+            disabled: known.length === 0,
+            submenu: known.map(({ id, name }) =>
               item(`label-${id}`, name, () => toggle(id), { type: "checkbox", checked: labels.includes(id), keepOpen: true }),
             ),
           },
@@ -74,7 +81,7 @@
             id: "due",
             label: "Due date",
             // Only Google changes the dates of an event.
-            disabled: card.event_url != null,
+            disabled: card.from_event,
             submenu: [
               due("today", "Today", 0),
               due("tomorrow", "Tomorrow", 1),
@@ -101,15 +108,17 @@
 
   function boardItems(board: Board) {
     const url = `/b/${board.id}`;
+    const isAdmin = can(board.id, "admin");
     return [
       ...(route.path === url ? [] : [{ id: "links", items: links(url) }]),
       {
         id: "edit",
         items: [
           item("star", board.starred ? "Remove the star" : "Star", () => store.updateBoard(board.id, { starred: !board.starred })),
-          item("rename", "Rename", () => (renaming = board)),
+          ...(isAdmin ? [item("rename", "Rename", () => (renaming = board))] : []),
+          item("share", "Share", () => (sharing = board)),
           item("archived", "Archived cards", () => go(archiveUrl(board.id))),
-          {
+          ...(isAdmin ? [{
             id: "color",
             label: "Color",
             submenu: colors.map((color) =>
@@ -118,10 +127,10 @@
                 checked: color === board.color,
               }),
             ),
-          },
+          }] : []),
         ],
       },
-      { id: "end", items: [item("archive", "Archive", () => store.archiveBoard(board), { destructive: true })] },
+      ...(isAdmin ? [{ id: "end", items: [item("archive", "Archive", () => store.archiveBoard(board), { destructive: true })] }] : []),
     ];
   }
 
@@ -142,3 +151,4 @@
   onSelect={(selected) => (selected as ReturnType<typeof item>).run()}
 />
 {#if renaming}<BoardDialog board={renaming} onClose={() => (renaming = null)} />{/if}
+{#if sharing}<ShareDialog board={store.boards.find(({ id }) => id === sharing!.id) ?? sharing} onClose={() => (sharing = null)} />{/if}

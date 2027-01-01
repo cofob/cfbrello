@@ -56,6 +56,7 @@ impl Backend {
             "CFBRELLO_GOOGLE_CLIENT_ID": "id",
             "CFBRELLO_GOOGLE_CLIENT_SECRET": "secret",
             "CFBRELLO_MAX_UPLOAD_MB": "1",
+            "CFBRELLO_MAIL_FROM": "board@example.com",
         });
         let mut process = Command::new("node")
             .args(["cloudflare/test-server.mjs", &port.to_string(), &variables.to_string()])

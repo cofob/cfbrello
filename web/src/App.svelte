@@ -3,16 +3,29 @@
   import { route } from "./lib/router.svelte";
   import { store } from "./lib/store.svelte";
   import { theme } from "./lib/theme.svelte";
+  import InvitePage from "./pages/InvitePage.svelte";
+  import PublicBoardPage from "./pages/PublicBoardPage.svelte";
+  import StopMailPage from "./pages/StopMailPage.svelte";
   import ConsentPage from "./pages/ConsentPage.svelte";
   import SignInPage from "./pages/SignInPage.svelte";
   import Workspace from "./Workspace.svelte";
 
-  void store.start();
+  /** These pages also work without a sign-in. */
+  const [, page, secret] = $derived(/^\/(p|invite|stop-mail)\/([\w-]+)$/.exec(route.path) ?? []);
+  // A public board is the same for everybody, so it does not ask who is there.
+  // svelte-ignore state_referenced_locally
+  if (page !== "p" && page !== "stop-mail") void store.start();
 </script>
 
 <ThemeProvider bind:preference={theme.preference}>
   <ToastProvider>
-    {#if store.status === "ready"}
+    {#if page === "p"}
+      <PublicBoardPage key={secret!} />
+    {:else if page === "stop-mail"}
+      <StopMailPage secret={secret!} />
+    {:else if page === "invite"}
+      <InvitePage token={secret!} />
+    {:else if store.status === "ready"}
       {#if route.path.startsWith("/consent/")}
         <ConsentPage id={route.path.slice("/consent/".length)} />
       {:else}

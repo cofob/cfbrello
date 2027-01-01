@@ -259,9 +259,11 @@ impl Store {
             card_id: i64,
             due: String,
             zone: Option<String>,
+            /// A Worker has no clock for Rust, but the database has one.
+            now: i64,
         }
         let query = format!(
-            "SELECT ca.user_id, c.id AS card_id, c.due,
+            "SELECT ca.user_id, c.id AS card_id, c.due, unixepoch() AS now,
                coalesce((SELECT time_zone FROM google_user WHERE user_id = u.id), u.time_zone) AS zone
              {TABLES} JOIN card_assignee ca ON ca.card_id = c.id JOIN user u ON u.id = ca.user_id
              WHERE {VISIBLE} AND list.board_id IS NOT NULL AND c.done_at IS NULL AND u.disabled_at IS NULL
@@ -269,13 +271,13 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.user_id = ca.user_id AND n.card_id = c.id
                  AND n.kind = 'due' AND n.data ->> 'due' = c.due) ORDER BY c.id LIMIT 200"
         );
-        let now = jiff::Timestamp::now();
-        let rows: Vec<Row> = self.db.all(sql!(query)).await?;
-        Ok(rows
-            .into_iter()
-            .filter(|row| is_morning_before(now, row.zone.as_deref(), &row.due))
-            .map(|row| (row.user_id, row.card_id, row.due))
-            .collect())
+        let mut found = Vec::new();
+        for Row { user_id, card_id, due, zone, now } in self.db.all(sql!(query)).await? {
+            if is_morning_before(jiff::Timestamp::from_second(now)?, zone.as_deref(), &due) {
+                found.push((user_id, card_id, due));
+            }
+        }
+        Ok(found)
     }
 
     pub async fn notify_due(&self) -> Result<()> {

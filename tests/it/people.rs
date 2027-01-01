@@ -325,10 +325,6 @@ async fn each_route_checks_the_role() {
             assert_eq!(status(&nobody).await, wanted, "{name}");
             continue;
         }
-        // The Worker of the tests has no mails.
-        if path == "/mail/test" && service.get("/api/me").await["mail"] == false {
-            continue;
-        }
         assert_eq!(status(&nobody).await, StatusCode::UNAUTHORIZED, "{name}");
         if need == Anybody {
             let status = status(&stranger).await;

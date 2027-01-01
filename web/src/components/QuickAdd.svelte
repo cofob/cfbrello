@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Button, Dialog, Select, Stack, Textarea, TextField, toast } from "@cofob2/design-system-svelte";
+  import { can } from "../lib/access.svelte";
   import { go, route } from "../lib/router.svelte";
   import { INBOX, store } from "../lib/store.svelte";
 
@@ -32,7 +33,7 @@
       <Select
         label="List"
         bind:value={list}
-        options={store.lists.map(({ id, name }) => ({ value: String(id), label: name }))}
+        options={store.lists.filter((list) => can(list.board_id, "editor")).map(({ id, name }) => ({ value: String(id), label: name }))}
       />
     </Stack>
   </form>

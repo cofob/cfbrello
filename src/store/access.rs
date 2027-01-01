@@ -211,6 +211,13 @@ impl Store {
         if self.place(board).await?.role >= role { Ok(()) } else { Err(Error::Forbidden(role.missing())) }
     }
 
+    pub(super) async fn role(&self, board: Option<i64>) -> Result<Role> {
+        match board {
+            Some(board) => Ok(self.place(board).await?.role),
+            None => Ok(Role::Admin),
+        }
+    }
+
     pub(super) async fn is_allowed(&self, board: Option<i64>, role: Role) -> Result<bool> {
         match self.require(board, role).await {
             Ok(()) => Ok(true),

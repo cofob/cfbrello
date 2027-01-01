@@ -24,6 +24,8 @@ const options = convertV4MiniflareOptions({
   d1Databases: ["DB"],
   r2Buckets: ["FILES"],
   kvNamespaces: ["CACHE"],
+  // It writes the mails into files and sends nothing.
+  email: { send_email: [{ name: "EMAIL" }] },
   unsafeTriggerHandlers: true,
 });
 const server = new Miniflare(options);

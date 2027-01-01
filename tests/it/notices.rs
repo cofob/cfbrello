@@ -90,7 +90,6 @@ async fn mails_bring_notifications_together() {
     };
     let (first, second) = (card("<b>Song</b>").await, card("Dance").await);
     if !service.send_mails().await {
-        assert_eq!(service.get("/api/me").await["mail"], false);
         return;
     }
     let mails = service.mails.all();
@@ -126,23 +125,23 @@ async fn invitations_have_a_link_also_without_mail() {
     let service = Service::start().await;
     let invite = async |email: &str| service.post("/api/invitations", json!({ "email": email })).await;
     let good = invite("anna@example.com").await;
-    let has_mail = service.get("/api/me").await["mail"] == true;
-    assert_eq!(good["mailed"], has_mail);
+    assert_eq!(good["mailed"], true);
+    // Only the server has a mail server that the test can ask.
+    let smtp = matches!(service.backend, Backend::Server { .. });
     assert!(good["url"].as_str().unwrap().contains("/invite/"));
     // The mail server refuses this one, and the link still works.
     let failed = invite("nobody@example.com").await;
-    assert_eq!(failed["mailed"], false);
+    assert_eq!(failed["mailed"], !smtp);
     let token = failed["url"].as_str().unwrap().rsplit_once('/').unwrap().1.to_owned();
     assert_eq!(service.sign_in_as("anna", &format!("invitation={token}")).await.status(), 303);
     let wrong =
         service.owner().status(Method::POST, "/api/invitations", &json!({ "email": "a@b.c\nBcc: d@e.f" })).await;
     assert_eq!(wrong, StatusCode::BAD_REQUEST);
-    if has_mail {
+    assert!(service.owner().status(Method::POST, "/api/mail/test", &json!({})).await.is_success());
+    if smtp {
         let mails = service.mails.all();
-        assert_eq!(mails.len(), 1);
+        assert_eq!(mails.len(), 2);
         assert!(mails[0].contains("To: anna@example.com"));
-        assert!(service.owner().status(Method::POST, "/api/mail/test", &json!({})).await.is_success());
-        assert_eq!(service.mails.all().len(), 2);
     }
 }
 
@@ -222,4 +221,39 @@ async fn public_boards_show_only_what_they_should() {
     assert_eq!(get(&open).await, StatusCode::OK);
     set(json!({ "on": false })).await;
     assert_eq!(get(&open).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn cards_of_tomorrow_remind_their_people() {
+    let service = Service::start().await;
+    let team = service.team("Band").await;
+    let (_, list) = service.team_board(team).await;
+    let anna = service.join("anna", json!({ "team_id": team })).await;
+    // The reminder comes in the morning, so the test looks for a zone where it is the middle of the day.
+    let now = jiff::Timestamp::now();
+    let hour = |zone: &str| now.in_tz(zone).unwrap().hour();
+    let zones = ["UTC", "Asia/Tokyo", "America/New_York", "Pacific/Honolulu", "Asia/Dubai"];
+    let zone = zones.into_iter().find(|zone| (10..23).contains(&hour(zone))).unwrap();
+    let set = json!({ "time_zone": zone });
+    assert!(anna.status(Method::PUT, "/api/time-zone", &set).await.is_success());
+    let day = |days: i64| (now.in_tz(zone).unwrap().date() + jiff::ToSpan::days(days)).to_string();
+    let people = json!([anna.id().await]);
+    for (title, due) in [("Tomorrow", day(1)), ("Later", day(2)), ("Today", day(0))] {
+        let new = json!({ "list_id": list, "title": title, "due": due, "assignee_ids": people });
+        anna.post("/api/cards", new).await;
+    }
+    assert!(notices(&anna).await.is_empty());
+    // The second run finds nothing new.
+    for _ in 0..2 {
+        match &service.backend {
+            Backend::Server { app, .. } => cfbrello::notify::run(app).await.unwrap(),
+            Backend::Worker { .. } => service.backend.clean_up().await,
+        }
+    }
+    let found = anna.get("/api/notifications").await;
+    assert_eq!(found["notifications"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(
+        (&found["notifications"][0]["kind"], &found["notifications"][0]["card"]),
+        (&json!("due"), &json!("Tomorrow"))
+    );
 }

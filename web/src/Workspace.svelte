@@ -1,8 +1,9 @@
 <script lang="ts">
   import { IconButton, Navbar, SkipLink, useMediaQuery, useShortcuts } from "@cofob2/design-system-svelte";
-  import { CalendarDays, Inbox, Kanban, Plus, Search, Settings } from "@lucide/svelte";
+  import { Bell as BellIcon, CalendarDays, Inbox, Kanban, Plus, Search, Settings } from "@lucide/svelte";
   import { fly } from "svelte/transition";
   import { backdrop, look } from "./lib/backdrop";
+  import Bell from "./components/Bell.svelte";
   import CardPane from "./components/CardPane.svelte";
   import CardPreview from "./components/CardPreview.svelte";
   import Column from "./components/Column.svelte";
@@ -14,13 +15,15 @@
   import { draggable } from "./lib/drag";
   import { ms, transition } from "./lib/motion.svelte";
   import { planner } from "./lib/planner.svelte";
-  import { beforeVisit, boardOf, cardId, cardOf, closeCard, go, query, route } from "./lib/router.svelte";
+  import { beforeVisit, boardOf, cardId, cardOf, closeCard, go, query, route, teamOf } from "./lib/router.svelte";
   import { INBOX, store } from "./lib/store.svelte";
   import ArchivePage from "./pages/ArchivePage.svelte";
   import BoardPage from "./pages/BoardPage.svelte";
   import BoardsPage from "./pages/BoardsPage.svelte";
+  import NotificationsPage from "./pages/NotificationsPage.svelte";
   import PlannerPage from "./pages/PlannerPage.svelte";
   import SettingsPage from "./pages/SettingsPage.svelte";
+  import TeamPage from "./pages/TeamPage.svelte";
 
   const phone = useMediaQuery("(max-width: 39.99rem)");
   /** The Inbox stands next to the other pages. An open book-style phone also has space for it. */
@@ -34,11 +37,12 @@
   let boardPath = $state("/");
 
   const boardId = $derived(boardOf(route.path));
-  const page = $derived(route.path === "/inbox" ? "inbox" : /^\/(planner|settings|archive)$/.exec(route.path)?.[1] ?? "boards");
+  const page = $derived(route.path === "/inbox" ? "inbox" : /^\/(planner|settings|archive|notifications)$/.exec(route.path)?.[1] ?? "boards");
+  const teamId = $derived(teamOf(route.path));
   const card = $derived(cardId());
   /** With an open card, a small screen has no space for the Inbox. */
   const inboxPane = $derived(
-    inboxOpen && page === "boards" && (wide.current || (folded.current && card === null)),
+    inboxOpen && page === "boards" && !teamId && (wide.current || (folded.current && card === null)),
   );
 
   beforeVisit(async (path, query) => {
@@ -67,7 +71,7 @@
   const toggleInbox = () => transition(() => (inboxOpen = !inboxOpen), { kind: "inbox" });
   $effect(() => localStorage.setItem("inbox", inboxOpen ? "open" : "closed"));
   $effect(() => {
-    if (page === "boards") boardPath = route.path;
+    if (page === "boards" && !teamId) boardPath = route.path;
   });
   $effect(() => {
     // The installed app opens these addresses for its shortcut and for shared text.
@@ -125,6 +129,7 @@
             onclick={toggleInbox}><Inbox /></IconButton
           >
         {/if}
+        <Bell />
         <IconButton label="Search" variant="ghost" tooltip="bottom" shortcut="mod+k" onclick={() => (palette = true)}>
           <Search />
         </IconButton>
@@ -155,6 +160,10 @@
         <SettingsPage />
       {:else if page === "archive"}
         <ArchivePage />
+      {:else if page === "notifications"}
+        <NotificationsPage />
+      {:else if teamId}
+        {#key teamId}<TeamPage id={teamId} />{/key}
       {:else if page === "inbox"}
         <div class="single">{#if inbox}<Column list={inbox} level={1} filtered />{/if}</div>
       {:else if boardId}
@@ -173,6 +182,9 @@
     <MoveMenu />
   </div>
 
+  {#if phone.current && store.me.unread > 0 && page !== "notifications" && card === null}
+    <a class="unread" href="/notifications"><BellIcon aria-hidden="true" />{store.me.unread} {store.me.unread === 1 ? "notification" : "notifications"}</a>
+  {/if}
   {#if phone.current}
     <nav class="tabs" aria-label="Main navigation">
       {#each tabs.slice(0, 2) as tab (tab.id)}{@render link(tab)}{/each}

@@ -7,7 +7,7 @@
   import type { CardDetails } from "../lib/types";
   import { uploads } from "../lib/uploads.svelte";
 
-  let { card }: { card: CardDetails } = $props();
+  let { card, editable }: { card: CardDetails; editable: boolean } = $props();
 
   const confirm = useConfirm();
   const isImage = (mime: string) => /^image\/(png|jpeg|gif|webp|avif)$/.test(mime);
@@ -36,19 +36,19 @@
           {#each images as image (image.id)}
             <li>
               <a href={fileUrl(image)}><img src={fileUrl(image)} alt={image.name} loading="lazy" /></a>
-              <Button
+              {#if editable}<Button
                 variant="ghost"
                 size="sm"
                 aria-pressed={card.cover === image.id}
                 onclick={() => store.updateCard(card.id, { cover: card.cover === image.id ? 0 : image.id })}
               >
                 {card.cover === image.id ? "Remove cover" : "Use as cover"}
-              </Button>
+              </Button>{/if}
             </li>
           {/each}
         </ul>
       </Lightbox>
     {/if}
-    <AttachmentList {items} label="Attachments" onRemove={remove} onRetry={(id) => uploads.retry(id)} />
+    <AttachmentList {items} label="Attachments" {...(editable && { onRemove: remove })} onRetry={(id) => uploads.retry(id)} />
   </section>
 {/if}

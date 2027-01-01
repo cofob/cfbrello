@@ -323,6 +323,7 @@ impl Store {
 
     pub async fn card(&self, id: i64) -> Result<CardDetails> {
         let card = self.located_card(id).await?;
+        let board = card.board_id;
         let texts: Texts =
             self.db.one(sql!("SELECT description, created_at, updated_at FROM card WHERE id = ?", id)).await?;
         // The comments are in the discussion.
@@ -344,6 +345,7 @@ impl Store {
                 .await?,
             mentioned_in: self.mentioned_in(id).await?,
             watching: self.is_watching(id).await?,
+            role: self.role(board).await?,
             history: self.db.all(sql!(history, id)).await?,
         })
     }

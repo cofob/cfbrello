@@ -236,6 +236,8 @@ pub struct CardDetails {
     pub mentioned_in: Vec<LocatedCard>,
     /// You get a notification about each new comment.
     pub watching: bool,
+    /// What you can do with the card.
+    pub role: Role,
     /// The newest 100 changes, newest first.
     pub history: Vec<Activity>,
 }

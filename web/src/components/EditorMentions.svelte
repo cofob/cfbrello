@@ -1,11 +1,12 @@
-<!-- Cards for a word that starts with `#` in the editor. The editor itself has no suggestions. -->
+<!-- Cards for a word that starts with `#` in the editor, and people for `@`. The editor itself has no suggestions. -->
 <script lang="ts">
   import { createPopoverController, findSuggestionQuery } from "@cofob2/design-system-css";
   import type { RichTextEditorController } from "@cofob2/design-system-editor";
   import type { MessageSuggestion } from "@cofob2/design-system-svelte";
-  import { suggestCards } from "../lib/mentions.svelte";
+  import { boardPeople } from "../lib/access.svelte";
+  import { suggestCards, suggestPeople } from "../lib/mentions.svelte";
 
-  let { editor, card }: { editor: RichTextEditorController; card: number } = $props();
+  let { editor, card, board }: { editor: RichTextEditorController; card: number; board: number | null } = $props();
 
   const listId = $props.id();
   let anchor: HTMLSpanElement;
@@ -23,8 +24,8 @@
     const { $from: cursor } = selection;
     if (!selection.empty || !cursor.parent.isTextblock || cursor.parent.type.spec.code) return null;
     const text = cursor.parent.textBetween(0, cursor.parentOffset, undefined, " ");
-    const found = findSuggestionQuery(text, ["#"]);
-    return found && { query: found.query, from: cursor.start() + found.start, to: cursor.pos };
+    const found = findSuggestionQuery(text, ["#", "@"]);
+    return found && { sign: found.sign, query: found.query, from: cursor.start() + found.start, to: cursor.pos };
   }
 
   function close() {
@@ -34,13 +35,14 @@
 
   async function search() {
     const found = find();
-    const next = found && `${found.from} ${found.query}`;
+    const next = found && `${found.from} ${found.sign}${found.query}`;
     if (next === word) return;
     word = next;
     request?.abort();
     if (!found) return close();
     const { signal } = (request = new AbortController());
-    const cards = await suggestCards(found.query, signal, card).catch(() => []);
+    const wanted = found.sign === "@" ? boardPeople.load(board).then((people) => suggestPeople(found.query, people)) : suggestCards(found.query, signal, card);
+    const cards = await wanted.catch(() => []);
     if (signal.aborted) return;
     const { left, top, bottom } = editor.view.coordsAtPos(found.from);
     place = { left, top, height: bottom - top };
@@ -130,7 +132,7 @@
   style:height={`${place.height}px`}
 ></span>
 <div bind:this={popup} class="cf-menu editor-mentions" popover="manual">
-  <ul id={listId} class="cf-listbox" role="listbox" aria-label="Cards">
+  <ul id={listId} class="cf-listbox" role="listbox" aria-label="Suggestions">
     {#each items as item, index (item.id)}
       <!-- The keys work in the editor, which keeps the focus. -->
       <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -151,4 +153,4 @@
     {/each}
   </ul>
 </div>
-<span class="cf-visually-hidden" aria-live="polite">{open ? `${items.length} cards` : ""}</span>
+<span class="cf-visually-hidden" aria-live="polite">{open ? `${items.length} suggestions` : ""}</span>

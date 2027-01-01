@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Button, Calendar, Heading, Text } from "@cofob2/design-system-svelte";
+  import { Button, Calendar, Heading, Inline, SegmentedControl, Text } from "@cofob2/design-system-svelte";
   import CardTile from "../components/CardTile.svelte";
+  import { can } from "../lib/access.svelte";
   import { api } from "../lib/api";
   import { dayTitle, dueState, firstDayOfWeek, isOn, movedStart, timeText, today } from "../lib/dates";
   import { draggable, type DragHandler } from "../lib/drag";
@@ -14,6 +15,8 @@
   $effect(() => {
     void store.revision;
     void planner.month;
+    void planner.own;
+    localStorage.setItem("planner", planner.own ? "own" : "all");
     void planner.load();
   });
   $effect(() => {
@@ -45,7 +48,8 @@
   const drag: DragHandler = {
     pick(from) {
       const element = from.closest("button") ? null : from.closest<HTMLElement>("[data-item]");
-      return element && cardOf(Number(element.dataset.value))?.event_url == null ? element : null;
+      const card = element && cardOf(Number(element.dataset.value));
+      return card && !card.from_event && can(card.board_id, "editor") ? element : null;
     },
     start: (element) => (dragged = Number(element.dataset.item!.slice(5))),
     over: (_x, _y, below) => (target = below?.closest<HTMLElement>("[data-date]")?.dataset.date ?? null),
@@ -70,7 +74,18 @@
 <div class="page planner" data-ghosts {@attach draggable(drag)} data-target={target}>
   <header class="page__header">
     <Heading level={1} size="2xl">Planner</Heading>
-    <Button variant="secondary" size="sm" onclick={() => showMonth(today().slice(0, 7), today())}>Today</Button>
+    <Inline gap="sm">
+      {#if store.boards.some(({ team_id }) => team_id !== null)}
+        <SegmentedControl
+          label="Cards"
+          labelHidden
+          size="sm"
+          options={[{ value: "own", label: "Mine" }, { value: "all", label: "Everybody" }]}
+          bind:value={() => (planner.own ? "own" : "all"), (value) => (planner.own = value === "own")}
+        />
+      {/if}
+      <Button variant="secondary" size="sm" onclick={() => showMonth(today().slice(0, 7), today())}>Today</Button>
+    </Inline>
   </header>
   <div class="planner__month">
     <Calendar bind:value={planner.day} bind:month={() => planner.month, showMonth} today={today()} firstDayOfWeek={firstDayOfWeek()} locale="en">
@@ -120,7 +135,7 @@
               out:send={{ key: card.id, ...(dragged === card.id && { duration: 0 }) }}
             >
               <div class="planner__card">
-                <CardTile {card} movable={false} />
+                <CardTile {card} movable={false} editable={can(card.board_id, "editor")} />
                 <Text size="sm" tone="muted">{card.board ? `${card.board} / ${card.list}` : "Inbox"}</Text>
               </div>
             </li>

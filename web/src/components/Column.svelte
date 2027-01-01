@@ -3,7 +3,8 @@
   import { ArrowUpDown, Ellipsis, Zap } from "@lucide/svelte";
   import { archiveUrl } from "../lib/archive";
   import { isDragged } from "../lib/board-drag.svelte";
-  import { labelFilter, passes, setLabelFilter } from "../lib/filter";
+  import { can } from "../lib/access.svelte";
+  import { cardFilter, isActive, noFilter, passes, setFilter } from "../lib/filter";
   import { receive, send, shift } from "../lib/motion.svelte";
   import { go } from "../lib/router.svelte";
   import { INBOX, store } from "../lib/store.svelte";
@@ -19,7 +20,9 @@
   const confirm = useConfirm();
   const titleId = $props.id();
   const all = $derived(store.me.preferences.hide_done ? list.cards.filter((card) => !card.done) : list.cards);
-  const filter = $derived(filtered ? labelFilter() : []);
+  const filter = $derived(filtered ? cardFilter() : noFilter);
+  const active = $derived(isActive(filter));
+  const editable = $derived(can(list.board_id, "editor"));
   const cards = $derived(all.filter((card) => passes(card, filter)));
   const isInbox = $derived(list.id === INBOX);
   let renaming = $state(false);
@@ -46,6 +49,7 @@
   });
   const actions = $derived.by(() => {
     if (isInbox) return [sorting];
+    if (!editable) return [{ id: "archived", label: "Archived cards" }];
     const lists = store.board?.lists ?? [];
     return [
       { id: "rename", label: "Rename" },
@@ -95,7 +99,7 @@
       toast({
         title: "The filter hides the new card",
         description: title,
-        action: { label: "Show all cards", onClick: () => setLabelFilter([]) },
+        action: { label: "Show all cards", onClick: () => setFilter(noFilter) },
       });
     return card;
   }
@@ -113,7 +117,7 @@
 </script>
 
 <div class="cf-board__column column" data-list={list.id} data-tone={list.color}>
-  <div class="cf-board__header" data-handle={isInbox ? undefined : ""}>
+  <div class="cf-board__header" data-handle={isInbox || !editable ? undefined : ""}>
     {#if renaming}
       <input
         class="cf-input"
@@ -132,15 +136,15 @@
       />
     {:else}
       <Heading {level} size="sm" class="cf-board__title" id={titleId}>{list.name}</Heading>
-      <span class="cf-board__count" aria-label={filter.length > 0 ? `${cards.length} of ${all.length} cards` : `${cards.length} cards`}>
-        {cards.length}{#if filter.length > 0}/{all.length}{/if}
+      <span class="cf-board__count" aria-label={active ? `${cards.length} of ${all.length} cards` : `${cards.length} cards`}>
+        {cards.length}{#if active}/{all.length}{/if}
       </span>
     {/if}
     {#if list.sort_cards !== "manual"}
       <span class="column__rules" title={sorts[list.sort_cards]}><ArrowUpDown aria-label={`Sorted: ${sorts[list.sort_cards]}`} /></span>
     {/if}
     {#if automated}<span class="column__rules" title="Automations"><Zap aria-label="Has automations" /></span>{/if}
-    {#if filtered && level === 1}<LabelFilter />{/if}
+    {#if filtered && level === 1}<LabelFilter board={null} />{/if}
     <DropdownMenu items={actions} onSelect={select} placement="bottom">
       {#snippet trigger({ open, expanded, controls })}
         <IconButton
@@ -168,11 +172,11 @@
         in:receive={{ key: card.id, ...(dragged && { duration: 0 }) }}
         out:send={{ key: card.id, ...(dragged && { duration: 0 }) }}
       >
-        <CardTile {card} />
+        <CardTile {card} {editable} />
       </li>
     {/each}
   </ul>
-  {#if cards.length === 0}<p class="cf-board__empty">{all.length > 0 && filter.length > 0 ? "No cards with these labels" : "No cards"}</p>{/if}
-  <AddText label="Add a card" placeholder="Title of the card" onAdd={add} />
+  {#if cards.length === 0}<p class="cf-board__empty">{all.length > 0 && active ? "No cards for this filter" : "No cards"}</p>{/if}
+  {#if editable}<AddText label="Add a card" placeholder="Title of the card" onAdd={add} />{/if}
 </div>
 {#if editingRules}<ListRules {list} onClose={() => (editingRules = false)} />{/if}

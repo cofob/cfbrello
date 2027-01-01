@@ -30,6 +30,8 @@ async function fresh(request, cacheName, key) {
   try {
     const response = await fetch(request);
     if (response.ok) await cache.put(key, response.clone());
+    // The person lost the access, so the old copy must not stay on the device.
+    else if ([403, 404].includes(response.status)) await cache.delete(key);
     return response;
   } catch (error) {
     const saved = await cache.match(key);
@@ -48,7 +50,7 @@ async function kept(request) {
   return response;
 }
 
-const boards = /^\/api\/(me|boards(\/\d+)?|inbox|labels|due|cards(\/\d+)?)$/;
+const boards = /^\/api\/(me|boards(\/\d+(\/access)?)?|inbox|labels|teams|people|due|cards(\/\d+)?)$/;
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
