@@ -797,6 +797,9 @@ a.picker { text-decoration: none; }
 /* The planner */
 .planner { display: grid; gap: var(--cf-space-5); align-items: start; grid-template-columns: minmax(0, 1fr); }
 .planner > .page__header { margin: 0; }
+/* Firefox takes the height of 1px that the cells have in the design system, and then the cards leave their day. */
+.planner .cf-calendar__grid { block-size: 1px; }
+.planner .cf-calendar__grid td { block-size: 100%; }
 .planner__marks { display: grid; gap: 2px; }
 .planner__mark {
   overflow: hidden;
