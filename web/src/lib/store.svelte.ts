@@ -1,10 +1,11 @@
 import { toast } from "@cofob2/design-system-svelte";
 import { api, ApiError } from "./api";
 import { applyAppearance } from "./appearance";
+import { movedStart } from "./dates";
 import { transition } from "./motion.svelte";
 import { boardOf, cardOf, go } from "./router.svelte";
 import { sorts } from "./types";
-import type { Board, BoardPatch, BoardWithLists, Card, CardDetails, CardPatch, Label, List, ListPatch, ListWithCards, Me, Preferences } from "./types";
+import type { Board, BoardPatch, BoardWithLists, Card, CardDetails, CardPatch, Label, List, ListPatch, ListWithCards, Me, Person, Preferences, Team } from "./types";
 
 export const INBOX = 1;
 
@@ -35,6 +36,10 @@ class Store {
   status = $state<"loading" | "signed-out" | "ready" | "failed">("loading");
   online = $state(true);
   me = $state.raw<Me>({
+    user: { id: 0, name: "", handle: "", email: null, admin: false, time_zone: null },
+    unread: 0,
+    mail: false,
+    public_boards: true,
     mcp_url: "",
     max_upload: 0,
     revision: 0,
@@ -53,7 +58,13 @@ class Store {
     },
   });
   boards = $state.raw<Board[]>([]);
+  /** The own labels, and those of all teams. */
   labels = $state.raw<Label[]>([]);
+  teams = $state.raw<Team[]>([]);
+  /** Teams of other people that need a new administrator. Only administrators of the site see them. */
+  lostTeams = $state.raw<Team[]>([]);
+  /** Everybody whom this person meets in teams and on boards. */
+  people = $state.raw<Person[]>([]);
   inbox = $state.raw<ListWithCards | null>(null);
   board = $state.raw<BoardWithLists | null>(null);
   card = $state.raw<CardDetails | null>(null);
@@ -79,6 +90,7 @@ class Store {
     try {
       this.me = await this.#guard(api.get<Me>("/me"));
       this.#revision = this.me.revision;
+      await this.#newPerson();
       this.#boardId = boardOf(location.pathname);
       this.#cardId = cardOf(location.search);
       await this.refresh();
@@ -88,6 +100,21 @@ class Store {
       if (!(error instanceof ApiError && error.status === 401)) this.status = "failed";
       if (!(error instanceof ApiError)) throw error;
     }
+  }
+
+  /** What the browser saved for another person is not for this one. */
+  async #newPerson() {
+    const { id, time_zone } = this.me.user;
+    if (localStorage.getItem("user") !== String(id)) {
+      if (localStorage.getItem("user") !== null) {
+        await globalThis.caches?.delete("data");
+        localStorage.removeItem("last-board");
+      }
+      localStorage.setItem("user", String(id));
+    }
+    // The server sorts cards by the days of this person.
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (zone && zone !== time_zone) void api.put("/time-zone", { time_zone: zone }).catch(() => {});
   }
 
   /** Opens the stream of changes. The server sends first what happened after the last known change. */
@@ -141,12 +168,14 @@ class Store {
     const epoch = this.#epoch;
     const boardId = this.#boardId;
     const cardId = this.#cardId;
-    const [me, boards, inbox, labels, board, card] = await this.#guard(
+    const [me, boards, inbox, labels, teams, people, board, card] = await this.#guard(
       Promise.all([
         api.get<Me>("/me"),
         api.get<Board[]>("/boards"),
         api.get<ListWithCards>("/inbox"),
         api.get<Label[]>("/labels"),
+        api.get<{ teams: Team[]; lost: Team[] }>("/teams"),
+        api.get<Person[]>("/people"),
         boardId ? this.#optional(api.get<BoardWithLists>(`/boards/${boardId}`)) : null,
         cardId ? this.#optional(api.get<CardDetails>(`/cards/${cardId}`)) : null,
       ]),
@@ -161,6 +190,9 @@ class Store {
     this.boards = boards;
     this.inbox = inbox;
     this.labels = labels;
+    this.teams = teams.teams;
+    this.lostTeams = teams.lost;
+    this.people = people;
     if (boardId === this.#boardId) this.board = board;
     if (cardId === this.#cardId) this.#showCard(card);
     this.revision++;
@@ -319,11 +351,14 @@ class Store {
   }
 
   updateCard(id: number, patch: CardPatch) {
-    const { label_ids, description, archived, due, cover, ...same } = patch;
+    const { label_ids, assignee_ids, description, archived, start, due, cover, ...same } = patch;
     const labels = label_ids && this.labels.filter((label) => label_ids.includes(label.id));
+    const assignees = assignee_ids && this.people.filter((person) => assignee_ids.includes(person.id));
     const changes: Partial<Card> = {
       ...same,
+      ...(assignees && { assignees }),
       ...(due !== undefined && { due: due || null }),
+      ...(start !== undefined && { start: start || null }),
       ...(cover !== undefined && { cover: cover || null }),
       ...(labels && { labels }),
       ...(description !== undefined && { has_description: description !== "" }),
@@ -331,11 +366,13 @@ class Store {
     return this.change(
       () => api.patch(`/cards/${id}`, patch),
       () => {
-        this.#editCard(id, (card) => (archived ? null : { ...card, ...changes }));
+        const moved = (card: Card) => due !== undefined && start === undefined && due !== (card.due ?? "") && { start: movedStart(card, due) };
+        this.#editCard(id, (card) => (archived ? null : { ...card, ...changes, ...moved(card) }));
         if (this.card?.id === id)
           this.card = {
             ...this.card,
             ...changes,
+            ...moved(this.card),
             ...(description !== undefined && { description }),
             ...(archived !== undefined && { archived }),
           };

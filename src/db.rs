@@ -26,16 +26,33 @@ macro_rules! sql {
 pub(crate) use sql;
 
 #[derive(Clone)]
-pub struct Db(Database);
+pub struct Db {
+    database: Database,
+    read_only: bool,
+}
 
 impl Db {
     pub fn new(database: Database) -> Self {
-        Self(database)
+        Self { database, read_only: false }
+    }
+
+    /// With `true`, the data are frozen and only reads run.
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Runs all statements, or none of them if one fails.
     pub async fn batch(&self, statements: Vec<Statement>) -> Result<Vec<Vec<Row>>> {
-        self.0.batch(statements).await
+        // All reads start with SELECT. To refuse the rest here also covers tools and GET requests that write.
+        if self.read_only && !statements.iter().all(|statement| statement.sql.trim_start().starts_with("SELECT")) {
+            return Err(Error::ReadOnly);
+        }
+        self.database.batch(statements).await
     }
 
     pub async fn all<T: DeserializeOwned>(&self, statement: Statement) -> Result<Vec<T>> {

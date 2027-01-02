@@ -8,7 +8,12 @@ mod mcp;
 mod mock_google;
 #[path = "../../examples/mock_oidc.rs"]
 mod mock_oidc;
+mod notices;
 mod oauth;
+mod people;
+mod push;
+mod read_only;
+mod smtp;
 
 use backend::Backend;
 use reqwest::{Method, RequestBuilder, Response, header, redirect::Policy};
@@ -21,6 +26,7 @@ struct Service {
     backend: Backend,
     http: reqwest::Client,
     cookie: String,
+    mails: smtp::Mails,
 }
 
 impl Service {
@@ -44,6 +50,10 @@ impl Service {
     }
 
     async fn prepare(owner: &str) -> (Self, mock_google::Google) {
+        Self::prepare_mode(owner, false).await
+    }
+
+    async fn prepare_mode(owner: &str, read_only: bool) -> (Self, mock_google::Google) {
         let google = mock_google::Google::new();
         let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let google_api = format!("http://{}", api.local_addr().unwrap());
@@ -51,18 +61,30 @@ impl Service {
         let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", provider.local_addr().unwrap());
         tokio::spawn(mock_oidc::serve(provider));
-        let (url, backend) = Backend::start(&issuer, &google_api, owner).await;
+        let mails = smtp::Mails::default();
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let smtp = format!("smtp://{}", server.local_addr().unwrap());
+        tokio::spawn(mails.clone().serve(server));
+        let (url, backend) = Backend::start(&issuer, &google_api, owner, &smtp, read_only).await;
         cfbrello::server::set_up_tls();
         let http = reqwest::Client::builder().redirect(Policy::none()).build().unwrap();
-        (Self { url, backend, http, cookie: String::new() }, google)
+        (Self { url, backend, http, cookie: String::new(), mails }, google)
     }
 
     /// Goes through the identity provider and returns the last answer.
     async fn sign_in(&self, return_to: &str) -> Response {
-        let login = self.http.get(format!("{}/auth/login?return_to={return_to}", self.url)).send().await.unwrap();
-        let provider = self.http.get(location(&login)).send().await.unwrap();
+        self.sign_in_as("owner", &format!("return_to={return_to}")).await
+    }
+
+    async fn sign_in_as(&self, account: &str, query: &str) -> Response {
+        let login = self.http.get(format!("{}/auth/login?{query}", self.url)).send().await.unwrap();
+        let provider = self.http.get(format!("{}&account={account}", location(&login))).send().await.unwrap();
         let request = self.http.get(location(&provider)).header(header::COOKIE, cookie(&login, "cfbrello-login"));
         request.send().await.unwrap()
+    }
+
+    async fn sign_in_cookie(&self, account: &str) -> String {
+        cookie(&self.sign_in_as(account, "return_to=/").await, "cfbrello-session")
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {

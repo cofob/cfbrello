@@ -1,12 +1,15 @@
 <script lang="ts">
   import { DropdownMenu, EmptyState, Heading, IconButton, Link, Skeleton } from "@cofob2/design-system-svelte";
-  import { ChevronDown, Ellipsis, Star } from "@lucide/svelte";
+  import { ChevronDown, Ellipsis, Globe, Share2, Star } from "@lucide/svelte";
   import { fade } from "svelte/transition";
   import AddText from "../components/AddText.svelte";
   import BoardDialog from "../components/BoardDialog.svelte";
   import BoardLook from "../components/BoardLook.svelte";
+  import People from "../components/People.svelte";
+  import ShareDialog from "../components/ShareDialog.svelte";
   import Column from "../components/Column.svelte";
   import LabelFilter from "../components/LabelFilter.svelte";
+  import { boardPeople, can } from "../lib/access.svelte";
   import { api } from "../lib/api";
   import { archiveUrl } from "../lib/archive";
   import { isDragged, preview } from "../lib/board-drag.svelte";
@@ -17,9 +20,18 @@
   let { id }: { id: number } = $props();
 
   let editing = $state(false);
+  let sharing = $state(false);
   let slow = $state(false);
   const board = $derived(store.board?.id === id ? store.board : null);
   const lists = $derived(preview(store.lists).filter((list) => list.id !== INBOX));
+
+  const isAdmin = $derived(can(id, "admin"));
+  const isEditor = $derived(can(id, "editor"));
+  const people = $derived(boardPeople.get(id));
+  $effect(() => {
+    void store.revision;
+    void boardPeople.load(id);
+  });
 
   $effect(() => {
     void id;
@@ -54,17 +66,24 @@
       >
         <Star fill={board.starred ? "currentColor" : "none"} />
       </IconButton>
-      <LabelFilter />
-      <BoardLook {board} />
+      <LabelFilter board={id} />
+      {#if isAdmin}<BoardLook {board} />{/if}
+      <button type="button" class="picker picker--people" aria-label="Share" onclick={() => (sharing = true)}>
+        {#if people.length > 1}<People {people} max={3} />{:else}<Share2 aria-hidden="true" />{/if}<span class="picker__text">Share</span>
+        {#if board.public}<Globe aria-label="This board is public" />{/if}
+      </button>
+      {#if !isEditor}<span class="board__role">{board.role === "viewer" ? "Read only" : "Read and comment"}</span>{/if}
       <DropdownMenu
         placement="bottom"
         items={[
-          { id: "edit", label: "Rename" },
+          ...(isAdmin ? [{ id: "edit", label: "Rename" }] : []),
+          ...(board.team_id && store.teams.some(({ id }) => id === board.team_id) ? [{ id: "team", label: `Team ${board.team}` }] : []),
           { id: "archived", label: "Archived cards" },
-          { id: "archive", label: "Archive", destructive: true },
+          ...(isAdmin ? [{ id: "archive", label: "Archive", destructive: true }] : []),
         ]}
         onSelect={({ id }) => {
           if (id === "edit") editing = true;
+          else if (id === "team") go(`/team/${board.team_id}`);
           else if (id === "archived") go(archiveUrl(board.id));
           else void store.archiveBoard(board);
         }}
@@ -91,9 +110,11 @@
             <Column {list} filtered />
           </div>
         {/each}
-        <div class="lists__item lists__new">
-          <AddText label="Add a list" placeholder="Name of the list" onAdd={(name) => store.change(() => api.post(`/boards/${id}/lists`, { name }))} />
-        </div>
+        {#if isEditor}
+          <div class="lists__item lists__new">
+            <AddText label="Add a list" placeholder="Name of the list" onAdd={(name) => store.change(() => api.post(`/boards/${id}/lists`, { name }))} />
+          </div>
+        {/if}
       </div>
     {/key}
   </div>
@@ -104,7 +125,7 @@
     </div>
   {:else}
     <div class="center">
-      <EmptyState title="No such board" description="It is archived or deleted.">
+      <EmptyState title="No such board" description="It is archived or deleted, or you have no access.">
         {#snippet action()}<Link href="/">All boards</Link>{/snippet}
       </EmptyState>
     </div>
@@ -112,3 +133,4 @@
 {/if}
 
 {#if editing && board}<BoardDialog {board} onClose={() => (editing = false)} />{/if}
+{#if sharing && board}<ShareDialog {board} onClose={() => (sharing = false)} />{/if}

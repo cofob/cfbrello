@@ -10,6 +10,8 @@ class Planner {
   overdue = $state.raw<LocatedCard[]>([]);
   events = $state.raw<GoogleEvent[]>([]);
   loaded = false;
+  /** Without cards of teams that only other people work on. */
+  own = $state(localStorage.getItem("planner") !== "all");
   #turn = 0;
 
   /** The grid also shows some days of the next months. */
@@ -32,8 +34,8 @@ class Planner {
     const turn = ++this.#turn;
     try {
       const [cards, old] = await Promise.all([
-        api.get<LocatedCard[]>(`/due?${this.#range}&done=true`),
-        api.get<LocatedCard[]>(`/due?to=${today()}`),
+        api.get<LocatedCard[]>(`/due?${this.#range}&done=true&own=${this.own}`),
+        api.get<LocatedCard[]>(`/due?to=${today()}&own=${this.own}`),
       ]);
       if (turn !== this.#turn) return;
       this.cards = cards;

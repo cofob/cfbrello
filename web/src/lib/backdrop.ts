@@ -5,12 +5,12 @@ type Look = Pick<Board, "color" | "style" | "image_id" | "dim">;
 /** The attributes that show the background of a board on any element. */
 export const backdrop = ({ color, style, image_id, dim }: Look) => ({
   "data-tone": color,
-  "data-style": look({ color, style, image_id, dim }),
+  "data-style": look({ style, image_id }),
   style: image_id ? `--image: url("/api/images/${image_id}"); --dim: ${dim}%` : undefined,
 });
 
 /** The kind of the background, for the text above it. */
-export const look = ({ style, image_id }: Look) => (image_id ? "image" : style);
+export const look = ({ style, image_id }: Pick<Look, "style" | "image_id">) => (image_id ? "image" : style);
 
 /** Makes a photo smaller, because the background of a screen needs no more than this. */
 export async function shrink(file: File): Promise<File> {

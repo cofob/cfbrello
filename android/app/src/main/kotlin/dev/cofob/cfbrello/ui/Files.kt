@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.serializer
 import okhttp3.Request
 
-private fun ContentResolver.nameOf(uri: Uri): String =
+internal fun ContentResolver.nameOf(uri: Uri): String =
     query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
         ?: uri.lastPathSegment?.substringAfterLast('/')
         ?: "file"
@@ -34,7 +34,7 @@ private fun ContentResolver.nameOf(uri: Uri): String =
  *
  * Only `content:` addresses: a `file:` address of another app could name a private file of this one.
  */
-suspend fun prepareUpload(context: Context, card: Long, uri: Uri, limit: Long): UploadFile = withContext(Dispatchers.IO) {
+suspend fun prepareUpload(context: Context, card: Long, uri: Uri, limit: Long, comment: Long? = null): UploadFile = withContext(Dispatchers.IO) {
     if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority.orEmpty().startsWith(context.packageName)) throw IOException("The file cannot be read")
     val resolver = context.contentResolver
     val name = resolver.nameOf(uri)
@@ -54,7 +54,7 @@ suspend fun prepareUpload(context: Context, card: Long, uri: Uri, limit: Long): 
                 }
             }
         }
-        UploadFile(temporaryId(), card, name, resolver.getType(uri) ?: "application/octet-stream", file.length(), file.path)
+        UploadFile(temporaryId(), card, name, resolver.getType(uri) ?: "application/octet-stream", file.length(), file.path, comment)
     } catch (error: SecurityException) {
         file.delete()
         throw IOException("The file cannot be read", error)

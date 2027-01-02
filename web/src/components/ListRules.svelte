@@ -2,8 +2,9 @@
 <script lang="ts">
   import { Button, Checkbox, Dialog, NumberField, Select, Stack } from "@cofob2/design-system-svelte";
   import { untrack } from "svelte";
+  import { labelsFor } from "../lib/access.svelte";
   import { store } from "../lib/store.svelte";
-  import type { List, Mark } from "../lib/types";
+  import { takes, type List, type Mark, type Takes } from "../lib/types";
 
   let { list, onClose }: { list: List; onClose: () => void } = $props();
 
@@ -11,8 +12,11 @@
   let label = $state(untrack(() => String(list.add_label_id ?? 0)));
   let collects = $state(untrack(() => list.collects_done));
   let archives = $state(untrack(() => list.archive_after_days !== null));
+  let taken = $state<string>(untrack(() => list.takes_due));
   let days = $state<number | null>(untrack(() => list.archive_after_days ?? 14));
   const form = $props.id();
+  /** A list for done cards cannot take cards by their date. */
+  const forDone = $derived(mark === "done" || (collects && mark !== "open"));
 
   async function save(event: Event) {
     event.preventDefault();
@@ -20,6 +24,7 @@
       mark_cards: mark as Mark,
       add_label_id: Number(label),
       collects_done: collects && mark !== "open",
+      takes_due: forDone ? "none" : (taken as Takes),
       archive_after_days: archives ? (days ?? 14) : 0,
     };
     if (await store.updateList(list.id, patch)) onClose();
@@ -41,13 +46,20 @@
       <Select
         label="Add a label to it"
         bind:value={label}
-        options={[{ value: "0", label: "No label" }, ...store.labels.map(({ id, name }) => ({ value: String(id), label: name }))]}
+        options={[{ value: "0", label: "No label" }, ...labelsFor(list.board_id).map(({ id, name }) => ({ value: String(id), label: name }))]}
       />
       <Checkbox
         label="Move done cards here"
         description="A card of this board comes here when it is marked as done. Only one list can do this."
         disabled={mark === "open"}
         bind:checked={() => collects && mark !== "open", (value) => (collects = value)}
+      />
+      <Select
+        label="Take cards by their date"
+        description="Cards with a date move between the lists that have this rule. Only one list can take the same days."
+        disabled={forDone}
+        bind:value={() => (forDone ? "none" : taken), (value) => (taken = value)}
+        options={Object.entries(takes).map(([value, label]) => ({ value, label }))}
       />
       <Checkbox
         label="Archive cards automatically"

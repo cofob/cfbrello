@@ -11,6 +11,12 @@ self:
       ownerSub = "owner";
       clientSecretFile = pkgs.writeText "secret" "test";
       nginx = true;
+      mail = {
+        url = "smtps://mail.test";
+        from = "cfbrello <board@board.test>";
+        user = "board";
+        passwordFile = pkgs.writeText "password" "test";
+      };
     };
     security.acme = {
       acceptTerms = true;

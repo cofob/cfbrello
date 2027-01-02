@@ -3,6 +3,7 @@
   import { Button, EmptyState, Heading, IconButton, Spinner, Text, useConfirm } from "@cofob2/design-system-svelte";
   import { ArchiveRestore, CircleCheck, Trash2 } from "@lucide/svelte";
   import { untrack } from "svelte";
+  import { can } from "../lib/access.svelte";
   import { api, ApiError } from "../lib/api";
   import { removeForever, restore } from "../lib/archive";
   import { isoDate, pastDay, timeText } from "../lib/dates";
@@ -79,13 +80,15 @@
               </span>
               {#if card.labels.length > 0}<Labels labels={card.labels} />{/if}
             </div>
-            {#if card.archived}
+            {#if card.archived && can(card.board_id, "editor")}
               <IconButton label={`Restore ${card.title}`} variant="ghost" size="sm" onclick={() => restore(`/cards/${card.id}`)}>
                 <ArchiveRestore />
               </IconButton>
-              <IconButton label={`Delete ${card.title}`} variant="ghost" size="sm" onclick={() => removeForever(confirm, `/cards/${card.id}`, card.title)}>
-                <Trash2 />
-              </IconButton>
+              {#if can(card.board_id, "admin")}
+                <IconButton label={`Delete ${card.title}`} variant="ghost" size="sm" onclick={() => removeForever(confirm, `/cards/${card.id}`, card.title)}>
+                  <Trash2 />
+                </IconButton>
+              {/if}
             {/if}
           </li>
         {/each}

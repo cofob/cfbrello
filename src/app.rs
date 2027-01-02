@@ -11,14 +11,13 @@ use crate::{
     config::Config,
     db::{Db, sql},
     error::{Error, Result, bad},
-    platform::{Blobs, Cache, Http, Signal},
+    notify,
+    platform::{Blobs, Cache, Http, Mailer, Signal, log_error},
     secret,
-    store::{Actor, Attachment, Image, NewBlob, Store},
+    store::{Actor, Attachment, FilePlace, Image, NewBlob, Store},
 };
 
-/// The actor of changes in the browser.
-pub const OWNER: &str = "ui";
-/// The actor of changes that a rule makes after some time.
+/// The name for changes that a rule makes after some time.
 const AUTO: &str = "auto";
 const DAY: i64 = 24 * 60 * 60;
 
@@ -29,6 +28,8 @@ pub struct State {
     pub http: Http,
     pub cache: Cache,
     pub signal: Signal,
+    /// None if the configuration has nothing for mails.
+    pub mailer: Option<Mailer>,
 }
 
 #[derive(Clone)]
@@ -44,6 +45,18 @@ impl Deref for App {
 /// The hash of the header `Idempotency-Key` and the path. The app sends it, so that it can repeat a request.
 #[derive(Default)]
 pub struct RequestKey(Option<String>);
+
+impl RequestKey {
+    /// Two people can have the same key. The app of the first person can still repeat requests from the time when there
+    /// was only one.
+    fn of(&self, actor: &Actor) -> Option<String> {
+        let key = self.0.as_ref()?;
+        Some(match actor.id() {
+            Some(1) | None => key.clone(),
+            Some(id) => secret::hash(&format!("{id} {key}")),
+        })
+    }
+}
 
 impl<S: Sync> FromRequestParts<S> for RequestKey {
     type Rejection = Error;
@@ -64,9 +77,13 @@ impl App {
         Self(Arc::new(state))
     }
 
-    /// For reads.
-    pub fn store(&self) -> Store {
-        Store::new(self.db.clone(), OWNER)
+    /// For reads. They return only what this actor can see.
+    pub fn store(&self, actor: &Actor) -> Store {
+        Store::new(self.db.clone(), actor)
+    }
+
+    fn system(&self) -> Store {
+        self.store(&Actor::system(AUTO))
     }
 
     pub async fn revision(&self) -> Result<i64> {
@@ -106,8 +123,9 @@ impl App {
     where
         F: Future<Output = Result<i64>>,
     {
-        let Some(key) = &key.0 else { return self.mutate(actor, change).await };
-        if let Some(id) = self.store().request(key).await? {
+        let actor = actor.into();
+        let Some(key) = &key.of(&actor) else { return self.mutate(actor, change).await };
+        if let Some(id) = self.store(&actor).request(key).await? {
             return Ok(id);
         }
         self.mutate(actor, async |store| {
@@ -122,42 +140,49 @@ impl App {
         .await
     }
 
-    /// Stores a file and adds it to a card.
+    /// Stores a file and adds it to a card or to a comment.
     pub async fn attach(
         &self,
         actor: impl Into<Actor>,
         key: &RequestKey,
-        card: i64,
+        place: FilePlace,
         name: &str,
         mime: Option<&str>,
         content: impl Stream<Item = Result<Bytes>> + Send,
     ) -> Result<Attachment> {
-        self.store().located_card(card).await?;
-        if let Some(key) = &key.0
-            && let Some(id) = self.store().request(key).await?
+        let actor = actor.into();
+        let store = self.store(&actor);
+        store.check_place(place).await?;
+        if let Some(key) = &key.of(&actor)
+            && let Some(id) = store.request(key).await?
         {
             // Some clients read the answer only after they sent the whole file.
             let mut content = std::pin::pin!(content);
             while content.try_next().await?.is_some() {}
-            return self.store().attachment(id).await;
+            return store.attachment(id).await;
         }
         let name = file_name(name);
         let mime = file_type(&name, mime);
         let blob = self.store_blob(mime, content).await?;
-        let id = self.create(actor, key, async |store| store.add_attachment(card, &name, &blob).await).await?;
-        self.store().attachment(id).await
+        let id = self.create(&actor, key, async |store| store.add_attachment(place, &name, &blob).await).await?;
+        store.attachment(id).await
     }
 
     /// Stores a picture for backgrounds.
-    pub async fn add_image(&self, name: &str, content: impl Stream<Item = Result<Bytes>> + Send) -> Result<Image> {
+    pub async fn add_image(
+        &self,
+        actor: &Actor,
+        name: &str,
+        content: impl Stream<Item = Result<Bytes>> + Send,
+    ) -> Result<Image> {
         let name = file_name(name);
         let mime = file_type(&name, None);
         if !is_picture(&mime) {
             return bad("The background must be a PNG, JPEG, GIF, WebP, or AVIF image");
         }
         let blob = self.store_blob(mime, content).await?;
-        let id = self.mutate(OWNER, async |store| store.add_image(&name, &blob).await).await?;
-        self.store().image(id).await
+        let id = self.mutate(actor, async |store| store.add_image(&name, &blob).await).await?;
+        self.store(actor).image(id).await
     }
 
     /// Until a row uses the blob, it is on the list of blobs to delete.
@@ -168,13 +193,39 @@ impl App {
         Ok(NewBlob { key, mime, size })
     }
 
+    pub async fn maintain(&self) {
+        if self.db.is_read_only() {
+            return;
+        }
+        if let Err(error) = self.archive_expired().await {
+            log_error(format_args!("archiving of old cards failed: {error:?}"));
+        }
+        if let Err(error) = self.sort_by_date().await {
+            log_error(format_args!("sorting of cards by date failed: {error:?}"));
+        }
+        if let Err(error) = notify::run(self).await {
+            log_error(format_args!("sending of notifications failed: {error:?}"));
+        }
+        if let Err(error) = self.clean_up().await {
+            log_error(format_args!("clean-up failed: {error:?}"));
+        }
+    }
+
     /// Archives cards that are in their list for longer than the list wants.
     pub async fn archive_expired(&self) -> Result<()> {
         // Each change has a revision, also an empty one, so without such cards there is no change.
-        if self.store().expired_cards().await?.is_empty() {
+        if self.system().expired_cards().await?.is_empty() {
             return Ok(());
         }
-        self.mutate(AUTO, async |store| store.archive_expired().await).await
+        self.mutate(Actor::system(AUTO), async |store| store.archive_expired().await).await
+    }
+
+    /// Moves cards whose day came closer to the lists for these days.
+    pub async fn sort_by_date(&self) -> Result<()> {
+        if !self.system().has_closer_cards().await? {
+            return Ok(());
+        }
+        self.mutate(Actor::system(AUTO), async |store| store.sort_by_date().await).await
     }
 
     /// Deletes blobs that nothing uses, and rows that are too old.
@@ -196,6 +247,10 @@ impl App {
                 AND NOT EXISTS (SELECT 1 FROM oauth_grant WHERE client_id = oauth_client.id)"
             ),
             sql!("DELETE FROM request WHERE created_at < unixepoch() - 30 * 86400"),
+            sql!("DELETE FROM invitation WHERE expires_at < unixepoch() AND created_at < unixepoch() - 86400"),
+            // A mail is only for news, also if the mails were off for some time.
+            sql!("UPDATE notification SET mail_after = NULL WHERE mail_after < unixepoch() - 86400"),
+            sql!("DELETE FROM notification WHERE created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-90 days')"),
             // The newest revision stays, because the next one follows it. An app that was offline asks for the others.
             sql!(
                 "DELETE FROM change WHERE created_at < unixepoch() - 7 * 86400

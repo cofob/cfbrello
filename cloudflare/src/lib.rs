@@ -3,11 +3,11 @@
 use axum::body::Body;
 use cfbrello::{
     app::{App, State},
-    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google},
+    config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google, Push},
     db::Db,
     google,
-    platform::{Blobs, Cache, Database, Http, Signal},
-    routes, with_headers,
+    platform::{Blobs, Cache, Database, Http, Mailer, Signal},
+    push, routes, with_headers,
 };
 use tower_service::Service;
 use url::Url;
@@ -26,36 +26,40 @@ async fn fetch(request: HttpRequest, env: Env, context: Context) -> Result<http:
     // Cloudflare sends only requests for our own hosts, so the address of the request is the public address.
     let origin = Url::parse(&request.uri().to_string())?.origin().ascii_serialization();
     let app = open(env, &origin)?;
-    let changes = !matches!(*request.method(), http::Method::GET | http::Method::HEAD);
+    let changes = !matches!(*request.method(), http::Method::GET | http::Method::HEAD | http::Method::OPTIONS)
+        && !app.db.is_read_only();
     let response = with_headers(routes(app.clone())).call(request).await?;
     if changes {
         // The answer does not wait for Google.
+        context.wait_until(wake_phones(app.clone()));
         context.wait_until(sync_google(app));
     }
     Ok(response)
 }
 
+async fn wake_phones(app: App) {
+    if let Err(error) = push::run(&app).await {
+        console_error!("waking of phones failed: {error:?}");
+    }
+}
+
 async fn sync_google(app: App) {
-    if let Err(error) = google::sync(&app, false).await {
+    if let Err(error) = google::sync(&app, None).await {
         console_error!("synchronization with Google failed: {error:?}");
     }
 }
 
-/// Archives old cards, deletes old rows and files, and looks for changes in Google.
+/// Archives old cards, sorts cards by date, sends mails, deletes old rows and files, and looks for changes in Google.
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _context: ScheduleContext) {
-    let result = match open(env, "https://localhost") {
-        Ok(app) => {
-            if let Err(error) = app.archive_expired().await {
-                console_error!("archiving of old cards failed: {error:?}");
-            }
+    match open(env, "https://localhost") {
+        Ok(app) if !app.db.is_read_only() => {
+            app.maintain().await;
             sync_google(app.clone()).await;
-            app.clean_up().await.map_err(|error| format!("{error:?}"))
+            wake_phones(app).await;
         }
-        Err(error) => Err(error.to_string()),
-    };
-    if let Err(error) = result {
-        console_error!("clean-up failed: {error}");
+        Ok(_) => {}
+        Err(error) => console_error!("clean-up failed: {error}"),
     }
 }
 
@@ -73,13 +77,21 @@ fn open(env: Env, origin: &str) -> Result<App> {
             var("CFBRELLO_GOOGLE_CLIENT_SECRET"),
             var("CFBRELLO_GOOGLE_API"),
         ),
+        // A wrong file must not stop the whole site.
+        push: Push::new(var("CFBRELLO_FCM_SERVICE_ACCOUNT"), var("CFBRELLO_FCM_APP"), var("CFBRELLO_FCM_API"))
+            .unwrap_or_else(|error| {
+                console_error!("the configuration of Firebase is wrong: {error:#}");
+                None
+            }),
     };
+    let read_only = var("READ_ONLY").as_deref() == Some("1");
     Ok(App::new(State {
         config: config.check().map_err(|error| error.to_string())?,
-        db: Db::new(Database::new(env.clone())),
+        db: Db::new(Database::new(env.clone())).read_only(read_only),
         blobs: Blobs::new(env.clone()),
         http: Http,
-        cache: Cache::new(env),
+        mailer: var("CFBRELLO_MAIL_FROM").and_then(|from| Mailer::new(env.clone(), from)),
+        cache: Cache::new(env, read_only),
         signal: Signal,
     }))
 }

@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rusqlite::{Connection, ffi, params_from_iter, types::ValueRef};
+use rusqlite::{Connection, OpenFlags, ffi, params_from_iter, types::ValueRef};
 use serde_json::Value;
 
 use crate::{
@@ -11,19 +11,27 @@ use crate::{
     error::{Error, Result},
 };
 
-const MIGRATIONS: &[&str] = &[
-    include_str!("../../../migrations/001_init.sql"),
-    include_str!("../../../migrations/002_appearance.sql"),
-    include_str!("../../../migrations/003_changes.sql"),
-    include_str!("../../../migrations/004_rules.sql"),
-    include_str!("../../../migrations/005_google.sql"),
-    include_str!("../../../migrations/006_app.sql"),
-    include_str!("../../../migrations/007_archive.sql"),
-    include_str!("../../../migrations/008_card_numbers.sql"),
-    include_str!("../../../migrations/009_sort.sql"),
+macro_rules! migration {
+    ($name:literal) => {
+        ($name, include_str!(concat!("../../../migrations/", $name)))
+    };
+}
+
+pub(super) const MIGRATIONS: &[(&str, &str)] = &[
+    migration!("001_init.sql"),
+    migration!("002_appearance.sql"),
+    migration!("003_changes.sql"),
+    migration!("004_rules.sql"),
+    migration!("005_google.sql"),
+    migration!("006_app.sql"),
+    migration!("007_archive.sql"),
+    migration!("008_card_numbers.sql"),
+    migration!("009_sort.sql"),
+    migration!("010_calendar.sql"),
+    migration!("011_users.sql"),
 ];
 
-/// One connection is enough for one person.
+/// One connection is enough for some teams.
 #[derive(Clone)]
 pub struct Database(Arc<Mutex<Connection>>);
 
@@ -33,12 +41,19 @@ impl Database {
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
         let version: usize = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         anyhow::ensure!(version <= MIGRATIONS.len(), "the database is from a newer version");
-        for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
+        for (index, (_, migration)) in MIGRATIONS.iter().enumerate().skip(version) {
             let tx = conn.transaction()?;
             tx.execute_batch(migration)?;
             tx.pragma_update(None, "user_version", index + 1)?;
             tx.commit()?;
         }
+        Ok(Self(Arc::new(Mutex::new(conn))))
+    }
+
+    pub fn open_read_only(path: &Path) -> anyhow::Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version: usize = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        anyhow::ensure!(version == MIGRATIONS.len(), "read-only mode requires a database on the current migration");
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 

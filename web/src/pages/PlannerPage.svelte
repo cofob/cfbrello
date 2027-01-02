@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { Button, Calendar, Heading, Text } from "@cofob2/design-system-svelte";
+  import { Button, Calendar, Heading, Inline, SegmentedControl, Text } from "@cofob2/design-system-svelte";
   import CardTile from "../components/CardTile.svelte";
+  import { can } from "../lib/access.svelte";
   import { api } from "../lib/api";
-  import { dayTitle, dueState, firstDayOfWeek, timeText, today } from "../lib/dates";
+  import { dayTitle, dueState, firstDayOfWeek, isOn, movedStart, timeText, today } from "../lib/dates";
   import { draggable, type DragHandler } from "../lib/drag";
   import { receive, send, shift, transition } from "../lib/motion.svelte";
   import { planner } from "../lib/planner.svelte";
@@ -14,6 +15,8 @@
   $effect(() => {
     void store.revision;
     void planner.month;
+    void planner.own;
+    localStorage.setItem("planner", planner.own ? "own" : "all");
     void planner.load();
   });
   $effect(() => {
@@ -31,27 +34,33 @@
     else void transition(update, { kind: "month", direction: month > planner.month ? 1 : -1 });
   }
 
-  const ofDay = (day: string) => planner.cards.filter((card) => card.due!.startsWith(day));
+  const ofDay = (day: string) => planner.cards.filter((card) => isOn(card, day));
   const eventsOf = (day: string) => planner.events.filter((event) => event.start.slice(0, 10) <= day && event.last_day >= day);
   const eventTime = (start: string) => (start.includes("T") ? timeText(new Date(start)) : "All day");
   const groups = $derived([
     { id: "day", title: dayTitle(planner.day), cards: ofDay(planner.day), empty: "Nothing is due on this day." },
-    ...(planner.overdue.length > 0 ? [{ id: "overdue", title: "Overdue", cards: planner.overdue.filter((card) => !card.due!.startsWith(planner.day)), empty: "" }] : []),
+    ...(planner.overdue.length > 0 ? [{ id: "overdue", title: "Overdue", cards: planner.overdue.filter((card) => !isOn(card, planner.day)), empty: "" }] : []),
   ].filter(({ id, cards }) => id === "day" || cards.length > 0));
 
-  /** A card on another day gets this day, and keeps its time. */
+  const cardOf = (id: number) => [...planner.cards, ...planner.overdue].find((card) => card.id === id);
+
+  /** A card on another day gets this day, and keeps its time. Only Google moves events. */
   const drag: DragHandler = {
-    pick: (from) => (from.closest("button") ? null : from.closest<HTMLElement>("[data-item]")),
+    pick(from) {
+      const element = from.closest("button") ? null : from.closest<HTMLElement>("[data-item]");
+      const card = element && cardOf(Number(element.dataset.value));
+      return card && !card.from_event && can(card.board_id, "editor") ? element : null;
+    },
     start: (element) => (dragged = Number(element.dataset.item!.slice(5))),
     over: (_x, _y, below) => (target = below?.closest<HTMLElement>("[data-date]")?.dataset.date ?? null),
     end(commit) {
-      const card = [...planner.cards, ...planner.overdue].find((card) => card.id === dragged);
+      const card = dragged === null ? undefined : cardOf(dragged);
       const place = target;
       target = null;
       if (!commit || !card || !place || card.due!.startsWith(place))
         return document.querySelector<HTMLElement>(`[data-item="card-${dragged}"]:not(.ghost)`);
       const due = place + card.due!.slice(10);
-      planner.cards = [...planner.cards.filter(({ id }) => id !== card.id), { ...card, due }];
+      planner.cards = [...planner.cards.filter(({ id }) => id !== card.id), { ...card, start: movedStart(card, due), due }];
       planner.overdue = planner.overdue.filter(({ id }) => id !== card.id);
       void store.updateCard(card.id, { due });
       return document.querySelector<HTMLElement>(`[data-date="${place}"]`);
@@ -65,7 +74,18 @@
 <div class="page planner" data-ghosts {@attach draggable(drag)} data-target={target}>
   <header class="page__header">
     <Heading level={1} size="2xl">Planner</Heading>
-    <Button variant="secondary" size="sm" onclick={() => showMonth(today().slice(0, 7), today())}>Today</Button>
+    <Inline gap="sm">
+      {#if store.boards.some(({ team_id }) => team_id !== null)}
+        <SegmentedControl
+          label="Cards"
+          labelHidden
+          size="sm"
+          options={[{ value: "own", label: "Mine" }, { value: "all", label: "Everybody" }]}
+          bind:value={() => (planner.own ? "own" : "all"), (value) => (planner.own = value === "own")}
+        />
+      {/if}
+      <Button variant="secondary" size="sm" onclick={() => showMonth(today().slice(0, 7), today())}>Today</Button>
+    </Inline>
   </header>
   <div class="planner__month">
     <Calendar bind:value={planner.day} bind:month={() => planner.month, showMonth} today={today()} firstDayOfWeek={firstDayOfWeek()} locale="en">
@@ -115,7 +135,7 @@
               out:send={{ key: card.id, ...(dragged === card.id && { duration: 0 }) }}
             >
               <div class="planner__card">
-                <CardTile {card} movable={false} />
+                <CardTile {card} movable={false} editable={can(card.board_id, "editor")} />
                 <Text size="sm" tone="muted">{card.board ? `${card.board} / ${card.list}` : "Inbox"}</Text>
               </div>
             </li>

@@ -244,6 +244,61 @@ class RepositoryTest {
     }
 
     @Test
+    fun aCommentCanHaveFiles() = runBlocking {
+        val card = card("Comment")
+        fun file() = File.createTempFile("upload", ".txt").apply { writeText("text") }
+        val (first, second) = file() to file()
+        val comment = temporaryId()
+        repository.perform(CreateComment(comment, card.id, "", "2027-01-01T00:00:00Z", withFiles = true))
+        repository.perform(UploadFile(temporaryId(), card.id, "a.txt", "text/plain", 4, first.path, comment))
+        // The comment must be on the server before its file.
+        assertEquals(SyncResult.Done, repository.upload())
+        assertTrue(first.exists())
+        assertEquals(SyncResult.Done, repository.sync())
+        assertEquals(SyncResult.Done, repository.upload())
+        assertEquals(SyncResult.Done, repository.sync())
+        assertSame()
+        val new = shown.cards[card.id]!!
+        assertEquals(new.discussion.single().id, new.files.single().commentId)
+        // A file that waits goes away with its comment.
+        repository.perform(UploadFile(temporaryId(), card.id, "b.txt", "text/plain", 4, second.path, new.discussion.single().id))
+        repository.perform(DeleteComment(card.id, new.discussion.single().id))
+        assertTrue(!second.exists())
+        assertEquals(emptyList<Attachment>(), shown.cards[card.id]!!.files)
+        repository.sync()
+        assertEquals(SyncResult.Done, repository.upload())
+        assertSame()
+    }
+
+    @Test
+    fun anUpdateOfTheAppLoadsAllCardsAgain() = runBlocking {
+        val card = card("Before the update")
+        // The server sends this one again anyway, because it changes.
+        val waiting = card("Waits")
+        repository.perform(CreateComment(temporaryId(), card.id, "Mine", "2027-01-01T00:00:00Z"))
+        sync()
+        broken = { Broken.Before }
+        repository.perform(UpdateCard(waiting.id, CardPatch(title = "New title")))
+        repository.flush()
+        scope.cancel()
+        // Version 0.4.0 stored no people.
+        val dao = db.dao()
+        val state = json.decodeFromString<JsonObject>(dao.text("state")!!)
+        dao.save(TextRow("state", JsonObject(state - setOf("user", "people", "members", "teams")).toString()))
+        val old = json.decodeFromString<Card>(dao.cards().single { it.id == card.id }.json)
+        dao.save(listOf(CardRow(card.id, json.encodeToString(old.copy(discussion = old.discussion.map { it.copy(author = null) })))))
+        open()
+        repository.awaitLoaded()
+        assertNull(shown.cards[card.id]!!.discussion.single().author)
+
+        broken = { null }
+        assertEquals(SyncResult.Done, repository.sync())
+        assertSame()
+        assertEquals("New title", shown.cards[waiting.id]!!.title)
+        assertTrue(shown.isMine(shown.cards[card.id]!!.discussion.single()))
+    }
+
+    @Test
     fun typingSendsOnlyTheLastText() {
         val card = card("Typing")
         broken = { Broken.Before }
@@ -279,5 +334,35 @@ class RepositoryTest {
         repository.perform(UpdateBoard(repository.resolve(board), BoardPatch(archived = true)))
         repository.sync()
         assertSame()
+    }
+
+    @Test
+    fun teamsWorkWithoutAConnection() = runBlocking {
+        val body = JsonObject(mapOf("name" to JsonPrimitive("Band"), "color" to JsonPrimitive("blue")))
+        val team = other.post<Team>("/teams", body).id
+        sync()
+        val me = shown.user!!.id
+        assertTrue(shown.teams.any { it.id == team && it.admin })
+        broken = { Broken.Before }
+        val (board, list, label, card) = List(4) { temporaryId() }
+        listOf(
+            CreateBoard(board, "Songs", Tone.Blue, team),
+            CreateList(list, board, "Open"),
+            CreateLabel(label, "Loud", Tone.Red, team),
+            CreateCard(card, list, "Song", labelIds = listOf(label)),
+            UpdateCard(card, CardPatch(assigneeIds = listOf(me))),
+            CreateComment(temporaryId(), card, "Hello @owner", ""),
+            WatchCard(card, false),
+        ).forEach(repository::perform)
+        sync()
+        broken = { null }
+        assertEquals(SyncResult.Done, sync())
+        assertSame()
+        val saved = shown.cards[repository.resolve(card)]!!
+        assertEquals(listOf(me) to team, saved.assignees.map { it.id } to saved.labels.single().teamId)
+        assertTrue(!saved.watching && shown.isMine(saved.discussion.single()))
+        assertEquals(listOf(me), shown.peopleOf(repository.resolve(board)).map { it.id })
+        // The server decides about the boards of a team.
+        assertEquals(Role.Admin, shown.board(repository.resolve(board))!!.role)
     }
 }

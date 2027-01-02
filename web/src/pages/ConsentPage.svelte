@@ -27,12 +27,12 @@
       <Stack gap="lg">
         <Heading level={1} size="2xl">Connect {consent.client}?</Heading>
         {#if consent.app}
-          <Text>It gets full access to all your boards, cards, and attachments, as you have in this browser.</Text>
+          <Text>It gets full access to everything that you have in this browser, also to the boards of your teams.</Text>
           <Alert tone="warning" title="It can also delete">
             Continue only if you started the sign-in in your app a moment ago.
           </Alert>
         {:else}
-          <Text>It gets access to all your boards, cards, and attachments with MCP.</Text>
+          <Text>It gets access with MCP to all boards, cards, and attachments that you can see, also to those of your teams.</Text>
         {/if}
         <DescriptionList
           items={[
@@ -46,7 +46,7 @@
           </Alert>
         {/if}
         {#if consent.write}
-          <Switch label="Allow changes" description="It can create, change, and archive. It cannot delete boards, lists, or cards." bind:checked={write} />
+          <Switch label="Allow changes" description="It can create, change, and archive. It cannot delete boards, lists, or cards, and cannot change who sees them." bind:checked={write} />
         {/if}
         <Inline gap="sm">
           <Button loading={sent} onclick={() => decide(true)}>Connect</Button>

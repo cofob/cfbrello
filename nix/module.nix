@@ -8,7 +8,7 @@ let
 in
 {
   options.services.cfbrello = {
-    enable = mkEnableOption "cfbrello, a kanban board for one person";
+    enable = mkEnableOption "cfbrello, a kanban board for you and your teams";
 
     package = mkOption {
       type = types.package;
@@ -32,7 +32,7 @@ in
     ownerSub = mkOption {
       type = types.nullOr types.str;
       default = null;
-      description = "ID of the only account that can sign in. Without it, sign in one time to see your ID.";
+      description = "ID of the first administrator, who invites the others. Without it, sign in one time to see your ID.";
     };
 
     clientSecretFile = mkOption {
@@ -52,6 +52,48 @@ in
       type = types.nullOr types.path;
       default = null;
       description = "File with the secret of the OAuth client for Google. Only root must be able to read it.";
+    };
+
+    mail = {
+      from = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "cfbrello <board@example.com>";
+        description = "Sender of the mails. Without it, people see notifications only on the site, and invitations are links.";
+      };
+
+      url = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "smtps://mail.example.com";
+        description = "Mail server: `smtps://host` for TLS, or `smtp://host:587?tls=required` for STARTTLS.";
+      };
+
+      user = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "User of the mail server.";
+      };
+
+      passwordFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = "File with the password of the mail server. Only root must be able to read it.";
+      };
+    };
+
+    push = {
+      appFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = "File google-services.json of a Firebase project, which wakes the Android app.";
+      };
+
+      serviceAccountFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = "File with the key of a service account of the same project. Only root must be able to read it.";
+      };
     };
 
     s3SecretKeyFile = mkOption {
@@ -77,6 +119,17 @@ in
   };
 
   config = mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = (cfg.mail.url == null) == (cfg.mail.from == null);
+        message = "services.cfbrello.mail needs both url and from.";
+      }
+      {
+        assertion = (cfg.push.appFile == null) == (cfg.push.serviceAccountFile == null);
+        message = "services.cfbrello.push needs both appFile and serviceAccountFile.";
+      }
+    ];
+
     systemd.services.cfbrello = {
       description = "cfbrello kanban board";
       wantedBy = [ "multi-user.target" ];
@@ -92,6 +145,12 @@ in
       // optionalAttrs (cfg.clientSecretFile != null) { CFBRELLO_OIDC_CLIENT_SECRET_FILE = "%d/client-secret"; }
       // optionalAttrs (cfg.googleClientId != null) { CFBRELLO_GOOGLE_CLIENT_ID = cfg.googleClientId; }
       // optionalAttrs (cfg.googleClientSecretFile != null) { CFBRELLO_GOOGLE_CLIENT_SECRET_FILE = "%d/google-secret"; }
+      // optionalAttrs (cfg.mail.url != null) { CFBRELLO_SMTP_URL = cfg.mail.url; }
+      // optionalAttrs (cfg.mail.from != null) { CFBRELLO_MAIL_FROM = cfg.mail.from; }
+      // optionalAttrs (cfg.mail.user != null) { CFBRELLO_SMTP_USER = cfg.mail.user; }
+      // optionalAttrs (cfg.mail.passwordFile != null) { CFBRELLO_SMTP_PASSWORD_FILE = "%d/smtp-password"; }
+      // optionalAttrs (cfg.push.appFile != null) { CFBRELLO_FCM_APP_FILE = "%d/fcm-app"; }
+      // optionalAttrs (cfg.push.serviceAccountFile != null) { CFBRELLO_FCM_SERVICE_ACCOUNT_FILE = "%d/fcm-account"; }
       // optionalAttrs (cfg.s3SecretKeyFile != null) { CFBRELLO_S3_SECRET_ACCESS_KEY_FILE = "%d/s3-secret"; }
       // cfg.environment;
 
@@ -104,6 +163,9 @@ in
         LoadCredential =
           optional (cfg.clientSecretFile != null) "client-secret:${cfg.clientSecretFile}"
           ++ optional (cfg.googleClientSecretFile != null) "google-secret:${cfg.googleClientSecretFile}"
+          ++ optional (cfg.mail.passwordFile != null) "smtp-password:${cfg.mail.passwordFile}"
+          ++ optional (cfg.push.appFile != null) "fcm-app:${cfg.push.appFile}"
+          ++ optional (cfg.push.serviceAccountFile != null) "fcm-account:${cfg.push.serviceAccountFile}"
           ++ optional (cfg.s3SecretKeyFile != null) "s3-secret:${cfg.s3SecretKeyFile}";
 
         CapabilityBoundingSet = "";

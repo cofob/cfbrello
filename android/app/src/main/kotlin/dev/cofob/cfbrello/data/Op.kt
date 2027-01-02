@@ -29,7 +29,7 @@ fun temporaryId(): Long = -Random.nextLong(1, 1L shl 52)
 private fun Long.swap(old: Long, new: Long) = if (this == old) new else this
 
 @Serializable @SerialName("board.create")
-data class CreateBoard(val id: Long, val name: String, val color: Tone) : Op {
+data class CreateBoard(val id: Long, val name: String, val color: Tone, val teamId: Long? = null) : Op {
     override val creates get() = id
 }
 
@@ -68,6 +68,7 @@ data class ListPatch(
     val collectsDone: Boolean? = null,
     val archiveAfterDays: Int? = null,
     val sortCards: Sort? = null,
+    val takesDue: Takes? = null,
 )
 
 @Serializable @SerialName("list.update")
@@ -100,7 +101,7 @@ data class CreateCard(
     override val needs get() = labelIds + listId
 }
 
-/** An empty [due] removes the date, and 0 removes the [cover]. */
+/** An empty [due] or [start] removes the date, and 0 removes the [cover]. */
 @Serializable
 data class CardPatch(
     val title: String? = null,
@@ -110,6 +111,8 @@ data class CardPatch(
     val archived: Boolean? = null,
     val labelIds: List<Long>? = null,
     val cover: Long? = null,
+    val start: String? = null,
+    val assigneeIds: List<Long>? = null,
 ) {
     /** One change after another one. */
     operator fun plus(next: CardPatch) = CardPatch(
@@ -120,6 +123,8 @@ data class CardPatch(
         next.archived ?: archived,
         next.labelIds ?: labelIds,
         next.cover ?: cover,
+        next.start ?: start,
+        next.assigneeIds ?: assigneeIds,
     )
 }
 
@@ -147,6 +152,13 @@ data class MoveCard(val id: Long, val listId: Long, val before: Long?) : Op {
     override fun withId(old: Long, new: Long) =
         copy(id = id.swap(old, new), listId = listId.swap(old, new), before = before?.swap(old, new))
     override val needs get() = listOfNotNull(id, listId, before)
+    override val card get() = id
+}
+
+@Serializable @SerialName("card.watch")
+data class WatchCard(val id: Long, val on: Boolean) : Op {
+    override fun withId(old: Long, new: Long) = copy(id = id.swap(old, new))
+    override val needs get() = listOf(id)
     override val card get() = id
 }
 
@@ -210,8 +222,9 @@ data class CheckItem(val cardId: Long, val id: Long, val done: Boolean) : Op {
     override val card get() = cardId
 }
 
+/** @param withFiles uploads follow, so the text can be empty. */
 @Serializable @SerialName("comment.create")
-data class CreateComment(val id: Long, val cardId: Long, val body: String, val at: String) : Op {
+data class CreateComment(val id: Long, val cardId: Long, val body: String, val at: String, val withFiles: Boolean = false) : Op {
     override fun withId(old: Long, new: Long) = copy(cardId = cardId.swap(old, new))
     override val creates get() = id
     override val needs get() = listOf(cardId)
@@ -232,7 +245,10 @@ data class DeleteComment(val cardId: Long, val id: Long) : Op {
     override val card get() = cardId
 }
 
-/** @param path the copy of the file in the storage of the app. */
+/**
+ * @param commentId the comment that gets the file, or null for the card itself.
+ * @param path the copy of the file in the storage of the app.
+ */
 @Serializable @SerialName("file.upload")
 data class UploadFile(
     val id: Long,
@@ -241,10 +257,11 @@ data class UploadFile(
     val mime: String,
     val size: Long,
     val path: String,
+    val commentId: Long? = null,
 ) : Op {
-    override fun withId(old: Long, new: Long) = copy(cardId = cardId.swap(old, new))
+    override fun withId(old: Long, new: Long) = copy(cardId = cardId.swap(old, new), commentId = commentId?.swap(old, new))
     override val creates get() = id
-    override val needs get() = listOf(cardId)
+    override val needs get() = listOfNotNull(cardId, commentId)
     override val card get() = cardId
 }
 
@@ -256,7 +273,7 @@ data class DeleteFile(val cardId: Long, val id: Long) : Op {
 }
 
 @Serializable @SerialName("label.create")
-data class CreateLabel(val id: Long, val name: String, val color: Tone) : Op {
+data class CreateLabel(val id: Long, val name: String, val color: Tone, val teamId: Long? = null) : Op {
     override val creates get() = id
 }
 

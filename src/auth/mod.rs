@@ -1,4 +1,4 @@
-//! Sign-in of the owner with OpenID Connect, and the browser session after it.
+//! Sign-in with OpenID Connect, and the browser session after it.
 
 mod oidc;
 mod session;
@@ -7,7 +7,7 @@ use axum::{Router, routing::get};
 
 use crate::app::App;
 
-pub use session::{cookie, is_owner, require_browser, require_owner, set_cookie};
+pub use session::{cookie, require_browser, require_user, set_cookie, user};
 
 pub fn router() -> Router<App> {
     Router::new()

@@ -39,9 +39,13 @@ import androidx.core.net.toUri
 import dev.cofob.cfbrello.BuildConfig
 import dev.cofob.cfbrello.R
 import dev.cofob.cfbrello.data.Archive
+import dev.cofob.cfbrello.data.CalendarImport
+import dev.cofob.cfbrello.data.CalendarImports
 import dev.cofob.cfbrello.data.Clock
 import dev.cofob.cfbrello.data.Connection
 import dev.cofob.cfbrello.data.Corners
+import dev.cofob.cfbrello.data.CreateCard
+import dev.cofob.cfbrello.data.CreateComment
 import dev.cofob.cfbrello.data.CreateLabel
 import dev.cofob.cfbrello.data.DeleteLabel
 import dev.cofob.cfbrello.data.Density
@@ -51,13 +55,12 @@ import dev.cofob.cfbrello.data.ListSurface
 import dev.cofob.cfbrello.data.ListWidth
 import dev.cofob.cfbrello.data.Op
 import dev.cofob.cfbrello.data.Pending
+import dev.cofob.cfbrello.data.Role
 import dev.cofob.cfbrello.data.SetPreferences
 import dev.cofob.cfbrello.data.StartPage
 import dev.cofob.cfbrello.data.Tone
 import dev.cofob.cfbrello.data.UpdateLabel
 import dev.cofob.cfbrello.data.UploadFile
-import dev.cofob.cfbrello.data.CreateCard
-import dev.cofob.cfbrello.data.CreateComment
 import dev.cofob.cfbrello.data.json
 import dev.cofob.cfbrello.data.temporaryId
 import dev.cofob.design.CfAlert
@@ -101,11 +104,13 @@ fun SettingsPage() {
         PageHeader("Settings")
         Column(Modifier.widthIn(max = 736.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = metrics.space4).padding(bottom = metrics.space10)) {
             CfTabs(
-                listOf(
+                listOfNotNull(
                     CfTab("appearance", "Appearance") { Appearance() },
-                    CfTab("labels", "Labels") { Labels() },
+                    CfTab("labels", "Labels") { LabelEditor(null) },
+                    CfTab("notifications", "Notifications") { NoticeSettings() },
                     CfTab("connections", "Connections") { Connections() },
                     CfTab("archive", "Archive") { ArchiveList() },
+                    if (LocalState.current.user?.admin == true) CfTab("people", "People") { Accounts() } else null,
                     CfTab("account", "Account") { AccountInfo() },
                 ),
                 tab,
@@ -200,10 +205,11 @@ private fun Appearance() {
 private fun <T : Any> Segments(label: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) =
     CfSegmentedControl(options.map { (value, name) -> CfOption(value, name) }, selected, onSelect, label, Modifier.fillMaxWidth(), fullWidth = true)
 
+/** The labels of a team, or without one those of this person. */
 @Composable
-private fun Labels() {
+internal fun LabelEditor(team: Long?) {
     val model = LocalModel.current
-    val labels = LocalState.current.labels
+    val labels = LocalState.current.labels.filter { it.teamId == team }
     var editing by remember { mutableStateOf<Label?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(CofobTheme.metrics.space1)) {
         labels.forEach { label ->
@@ -226,7 +232,7 @@ private fun Labels() {
             CfButton({
                 val text = name.text.trim().toString()
                 if (text.isNotEmpty()) {
-                    model.perform(if (label.id == 0L) CreateLabel(temporaryId(), text, color) else UpdateLabel(label.id, text, color))
+                    model.perform(if (label.id == 0L) CreateLabel(temporaryId(), text, color, team) else UpdateLabel(label.id, text, color))
                     editing = null
                 }
             }) { Text("Save") }
@@ -240,7 +246,7 @@ private fun Labels() {
 }
 
 @Composable
-private fun Trash(label: String, onClick: () -> Unit) =
+internal fun Trash(label: String, onClick: () -> Unit) =
     CfIconButton(onClick, label, variant = CfButtonVariant.Ghost, size = CfIconButtonSize.Sm) { Glyph(R.drawable.ic_trash_2, 16.dp) }
 
 @Composable
@@ -258,7 +264,7 @@ private fun TwoLines(title: String, description: String) = Column {
 
 private val DAY = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.ENGLISH)
 
-private fun day(seconds: Long) = DAY.format(Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault()))
+internal fun day(seconds: Long) = DAY.format(Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault()))
 
 @Composable
 private fun Connections() {
@@ -276,7 +282,7 @@ private fun Connections() {
     Sections {
         Column(verticalArrangement = Arrangement.spacedBy(metrics.space2)) {
             CfHeading("Connect an assistant", level = 2, size = CfHeadingSize.Sm)
-            Text("Add this address as an MCP server, for example as a custom connector in Claude. Then approve it in the browser.")
+            Text("Add this address as an MCP server, for example as a custom connector in Claude. Then approve it in the browser. It gets your rights, and it cannot invite people or make boards public.")
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
                 Text(state.mcpUrl, Modifier.weight(1f), style = LocalTextStyle.current.merge(CfTypography.code))
                 CfCopyButton(state.mcpUrl, size = CfSize.Sm, iconOnly = true, copyLabel = "Copy the address")
@@ -299,13 +305,45 @@ private fun Connections() {
             Column(verticalArrangement = Arrangement.spacedBy(metrics.space2)) {
                 CfHeading("Google Calendar and Google Tasks", level = 2, size = CfHeadingSize.Sm)
                 status.error?.let { CfAlert(tone = CfTone.Warning) { Text(it) } }
-                Text(if (status.connected) "Connected. The planner shows these calendars:" else "Cards with a date go to your calendar and your tasks.")
+                Text(if (status.connected) "The planner can show your calendars, and their events can be cards on a board." else "Cards with a date go to your calendar and your tasks.")
                 status.calendars.forEach { calendar ->
                     CfSwitch(calendar.shown, { show ->
                         val shown = status.calendars.filter { if (it.id == calendar.id) show else it.shown }.map { it.id }
                         google = status.copy(calendars = status.calendars.map { if (it.id == calendar.id) it.copy(shown = show) else it })
                         model.online { it.send<_, Unit>("PATCH", "/google", mapOf("calendars" to shown)) }
                     }, calendar.name)
+                    fun choose(board: Long, label: Long) {
+                        val calendars = status.calendars.map {
+                            if (it.id == calendar.id) it.copy(boardId = board.takeIf { it != 0L }, labelId = label.takeIf { it != 0L && board != 0L }) else it
+                        }
+                        google = status.copy(calendars = calendars)
+                        val imports = calendars.mapNotNull { own -> own.boardId?.let { CalendarImport(own.id, it, own.labelId) } }
+                        model.online {
+                            it.send<_, Unit>("PATCH", "/google", CalendarImports(imports))
+                            it.post<JsonObject>("/google/sync", JsonObject(emptyMap()))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(metrics.space2)) {
+                        CfSelect(
+                            listOf(CfOption(0L, "No board")) + state.boards.filter { it.role >= Role.Editor }.map { CfOption(it.id, it.name) },
+                            calendar.boardId ?: 0L,
+                            { board ->
+                                // Another team has other labels.
+                                if (board != 0L || calendar.boardId == null) choose(board, calendar.labelId?.takeIf { label -> state.labelsFor(board).any { it.id == label } } ?: 0L)
+                                else model.ask("Remove the cards of ${calendar.name}?", "The open cards of this calendar go to the archive. The events stay in Google.", "Remove") { choose(0L, 0L) }
+                            },
+                            Modifier.weight(1f),
+                            label = "Cards on a board",
+                        )
+                        CfSelect(
+                            listOf(CfOption(0L, "No label")) + state.labelsFor(calendar.boardId).map { CfOption(it.id, it.name) },
+                            calendar.labelId ?: 0L,
+                            { choose(calendar.boardId ?: 0L, it) },
+                            Modifier.weight(1f),
+                            label = "Label",
+                            enabled = calendar.boardId != null,
+                        )
+                    }
                 }
                 // Google sends its answer to the browser, which has its own session.
                 CfButton({
@@ -317,26 +355,31 @@ private fun Connections() {
     }
 }
 
+/** @property restorer the role that can bring it back. */
+private data class Archived(val path: String, val title: String, val place: String, val role: Role, val restorer: Role)
+
 @Composable
 private fun ArchiveList() {
     val model = LocalModel.current
     val revision = LocalData.current.base.revision
     var archive by remember { mutableStateOf(Archive()) }
     LaunchedEffect(revision) { model.online { archive = it.get("/archive") } }
-    val entries = archive.boards.map { Triple("boards/${it.id}", it.name, "Board") } +
-        archive.lists.map { Triple("lists/${it.id}", it.name, "List") } +
-        archive.cards.map { Triple("cards/${it.id}", it.title, "Card in ${listOfNotNull(it.board, it.list).joinToString(" / ")}") }
+    val state = LocalState.current
+    fun roleOf(board: Long?) = if (board == null) Role.Admin else (state.boards + archive.boards).find { it.id == board }?.role ?: Role.Viewer
+    val entries = archive.boards.map { Archived("boards/${it.id}", it.name, "Board", it.role, Role.Admin) } +
+        archive.lists.map { Archived("lists/${it.id}", it.name, "List", roleOf(it.boardId), Role.Editor) } +
+        archive.cards.map { Archived("cards/${it.id}", it.title, "Card in ${listOfNotNull(it.board, it.list).joinToString(" / ")}", roleOf(it.boardId), Role.Editor) }
     Column(verticalArrangement = Arrangement.spacedBy(CofobTheme.metrics.space3)) {
         if (entries.isEmpty()) Text("The archive is empty", color = CofobTheme.colors.textMuted)
-        entries.forEach { (path, title, place) ->
+        entries.forEach { (path, title, place, role, restorer) ->
             key(path) {
                 Entry({
                     Box(Modifier.clickable(enabled = path.startsWith("cards/")) { model.nav.card = path.substringAfter('/').toLong() }) { TwoLines(title, place) }
                 }) {
-                    CfButton({
+                    if (role >= restorer) CfButton({
                         model.online { it.send<_, Unit>("PATCH", "/$path", mapOf("archived" to false)); model.app.synchronize() }
                     }, variant = CfButtonVariant.Secondary, size = CfSize.Sm) { Text("Restore") }
-                    Trash("Delete $title") {
+                    if (role == Role.Admin) Trash("Delete $title") {
                         model.ask("Delete \"$title\" forever?", "All cards, comments, and attachments in it are also deleted. This cannot be undone.", "Delete") {
                             model.online { it.delete("/$path"); model.app.synchronize() }
                         }
@@ -362,6 +405,7 @@ private fun AccountInfo() {
     val queue = LocalData.current.queue
     val problems = queue.filter { it.error != null }
     Sections {
+        LocalState.current.user?.let { PersonRow(it.person, it.email) }
         TwoLines(account?.server?.host.orEmpty(), "Version ${BuildConfig.VERSION_NAME}")
         if (problems.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(metrics.space2)) {

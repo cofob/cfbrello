@@ -11,8 +11,12 @@ mod fetch;
 mod files;
 pub mod google;
 mod mcp;
+pub mod notify;
 mod oauth;
+mod people;
 pub mod platform;
+mod public;
+pub mod push;
 mod secret;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod server;
@@ -20,9 +24,10 @@ mod store;
 
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
-    http::{HeaderValue, header},
-    middleware,
+    extract::{DefaultBodyLimit, Request},
+    http::{HeaderValue, Method, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -36,15 +41,21 @@ media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none
 
 /// All routes without the frontend.
 pub fn routes(app: App) -> Router {
-    let owner = middleware::from_fn_with_state(app.clone(), auth::require_owner);
-    let api = api::router().fallback(|| async { error::Error::NotFound }).layer(owner.clone());
-    let google = google::router().route_layer(owner.clone());
+    let user = middleware::from_fn_with_state(app.clone(), auth::require_user);
+    let api = api::router()
+        .merge(people::router())
+        .merge(notify::router())
+        .merge(push::router())
+        .fallback(|| async { error::Error::NotFound })
+        .layer(user.clone());
+    let google = google::router().route_layer(user.clone());
     let files = Router::new()
         .route("/api/cards/{id}/attachments", post(files::upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/comments/{id}/attachments", post(files::upload_to_comment).layer(DefaultBodyLimit::disable()))
         .route("/api/attachments/{id}/{name}", get(files::download))
         .route("/api/images", post(files::upload_image).layer(DefaultBodyLimit::disable()))
         .route("/api/images/{id}", get(files::download_image))
-        .route_layer(owner)
+        .route_layer(user)
         // Only the browser approves clients, so that the token of the app cannot make other tokens.
         .route(
             "/api/consent/{id}",
@@ -53,15 +64,38 @@ pub fn routes(app: App) -> Router {
                 .route_layer(middleware::from_fn_with_state(app.clone(), auth::require_browser)),
         )
         .route("/t/{token}", get(files::ticket_download).put(files::ticket_upload).layer(DefaultBodyLimit::disable()));
-    Router::new()
+    let router = Router::new()
         .nest("/api", api)
         .merge(auth::router())
         .merge(oauth::router())
         .merge(files)
+        .merge(people::public_router())
+        .merge(notify::public_router())
+        .merge(public::router())
         .merge(google)
         .merge(mcp::router(&app))
-        .route("/healthz", get(|| async { "ok" }))
-        .with_state(app)
+        .route("/healthz", get(|| async { "ok" }));
+    let router = if app.db.is_read_only() { router.layer(middleware::from_fn(refuse_changes)) } else { router };
+    router.with_state(app)
+}
+
+/// While the data are frozen, only requests that read get through. MCP sends all its requests with POST, and the
+/// MCP handler checks which tool the request calls.
+async fn refuse_changes(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let changes = match *request.method() {
+        Method::OPTIONS => false,
+        Method::GET | Method::HEAD => matches!(
+            path,
+            "/auth/login" | "/auth/callback" | "/auth/google" | "/auth/google/callback" | "/oauth/authorize"
+        ),
+        Method::POST if path == "/mcp" => false,
+        _ => true,
+    };
+    if changes {
+        return error::Error::ReadOnly.into_response();
+    }
+    next.run(request).await
 }
 
 /// Adds the headers for the security of the browser, unless a route has its own.

@@ -2,6 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::access::{ListId, role};
 use crate::db::{flag, json_text};
 
 macro_rules! text_enum {
@@ -27,6 +28,59 @@ text_enum!(
     /// without a due date come last.
     Sort { Manual, Oldest, Newest, Due }
 );
+text_enum!(
+    /// Which dated cards of the board a list takes: until today, until the end of this week, or all later ones.
+    Takes { None, Today, Week, Later }
+);
+
+/// What a person can do on a board. Each role includes the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+pub enum Role {
+    /// Reads the board.
+    Viewer = 1,
+    /// Writes comments.
+    Commenter,
+    /// Changes cards, lists, and labels.
+    Editor,
+    /// Changes the board and who sees it, and deletes things.
+    Admin,
+}
+
+impl Role {
+    pub fn of(number: i64) -> Option<Self> {
+        [Self::Viewer, Self::Commenter, Self::Editor, Self::Admin].into_iter().find(|&role| role as i64 == number)
+    }
+
+    /// The error for a person who needs this role.
+    pub fn missing(self) -> &'static str {
+        match self {
+            Self::Viewer => "You cannot see this board",
+            Self::Commenter => "You can only read this board",
+            Self::Editor => "You cannot change the cards and lists of this board",
+            Self::Admin => "Only administrators of the board can do this",
+        }
+    }
+}
+
+/// A person, as others see them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Person {
+    pub id: i64,
+    pub name: String,
+    /// The name for mentions: `@handle`.
+    pub handle: String,
+}
+
+pub(super) fn maybe_json<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    match Option::<String>::deserialize(deserializer)? {
+        Some(text) => serde_json::from_str(&text).map_err(serde::de::Error::custom),
+        None => Ok(None),
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Board {
@@ -47,11 +101,20 @@ pub struct Board {
     pub image_id: Option<i64>,
     /// How much the image fades into the theme, in percent.
     pub dim: i64,
+    /// Null for a board of one person.
+    pub team_id: Option<i64>,
+    pub team: Option<String>,
+    /// What you can do on the board.
+    #[serde(deserialize_with = "role")]
+    pub role: Role,
+    /// Everybody with the link can read the board without a sign-in.
+    #[serde(deserialize_with = "flag")]
+    pub public: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct List {
-    pub id: i64,
+    pub id: ListId,
     /// Null for the Inbox.
     pub board_id: Option<i64>,
     pub name: String,
@@ -71,6 +134,8 @@ pub struct List {
     /// A card goes to the archive when it is in the list for this number of days.
     pub archive_after_days: Option<i64>,
     pub sort_cards: Sort,
+    /// Open cards with a date move between the lists of the board that have this rule.
+    pub takes_due: Takes,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -92,15 +157,20 @@ pub struct Label {
     pub id: i64,
     pub name: String,
     pub color: Color,
+    /// The team whose boards use the label. Null for your own labels, for the Inbox and your own boards.
+    #[serde(default)]
+    pub team_id: Option<i64>,
 }
 
 /// A card as the board shows it.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Card {
     pub id: i64,
-    pub list_id: i64,
+    pub list_id: ListId,
     pub title: String,
-    /// Local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`.
+    /// When the work starts, in the format of `due`. Null if the card has only a deadline.
+    pub start: Option<String>,
+    /// The deadline: local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`.
     pub due: Option<String>,
     #[serde(deserialize_with = "flag")]
     pub done: bool,
@@ -116,9 +186,21 @@ pub struct Card {
     pub checklist_done: i64,
     pub checklist_total: i64,
     pub comments: i64,
+    /// Without the files of comments.
     pub attachments: i64,
     /// ID of the image attachment that the board shows on the card.
     pub cover: Option<i64>,
+    /// The people who work on the card.
+    #[serde(deserialize_with = "json_text")]
+    pub assignees: Vec<Person>,
+    /// The event in your Google Calendar that the card shows.
+    pub event_url: Option<String>,
+    /// The card shows an event from the calendar of a person. Its title and dates change only there.
+    #[serde(deserialize_with = "flag")]
+    pub from_event: bool,
+    /// The event repeats. When the card is done, it gets the dates of the next one.
+    #[serde(deserialize_with = "flag")]
+    pub repeats: bool,
 }
 
 /// A card with the names of its list and board.
@@ -153,6 +235,10 @@ pub struct CardDetails {
     pub discussion: Vec<Comment>,
     /// Cards whose description or comments mention this card as `#<id>`.
     pub mentioned_in: Vec<LocatedCard>,
+    /// You get a notification about each new comment.
+    pub watching: bool,
+    /// What you can do with the card.
+    pub role: Role,
     /// The newest 100 changes, newest first.
     pub history: Vec<Activity>,
 }
@@ -179,6 +265,9 @@ pub struct ChecklistItem {
 pub struct Attachment {
     pub id: i64,
     pub card_id: i64,
+    /// The comment with this file. Null for a file of the card itself.
+    #[serde(default)]
+    pub comment_id: Option<i64>,
     pub name: String,
     pub mime: String,
     /// Bytes.
@@ -194,8 +283,11 @@ pub struct Comment {
     pub id: i64,
     /// Markdown.
     pub body: String,
-    /// `ui` for the owner, `mcp:<client>` for an MCP client.
+    /// `ui` for you, `@name` for another person, `mcp:<client>` for an MCP client.
     pub actor: String,
+    /// The person, also if an MCP client wrote it.
+    #[serde(default, deserialize_with = "maybe_json")]
+    pub author: Option<Person>,
     pub created_at: String,
     pub edited_at: Option<String>,
 }
@@ -204,6 +296,8 @@ pub struct Comment {
 pub struct Activity {
     pub id: i64,
     pub actor: String,
+    #[serde(default, deserialize_with = "maybe_json")]
+    pub author: Option<Person>,
     pub kind: String,
     #[serde(deserialize_with = "json_text")]
     pub data: Value,
@@ -231,8 +325,12 @@ pub struct ArchiveFilter {
 /// A change of a card or a board.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Event {
-    /// `ui` for the owner, `mcp:<client>` for an MCP client, `google` for Google, `auto` for a rule that waits.
+    /// `ui` for you, `@name` for another person, `mcp:<client>` for an MCP client, `google` for Google, `auto` for a
+    /// rule that waits.
     pub actor: String,
+    /// The person, also if an MCP client or Google made the change for them.
+    #[serde(default, deserialize_with = "maybe_json")]
+    pub author: Option<Person>,
     pub kind: String,
     #[serde(deserialize_with = "json_text")]
     pub data: Value,
@@ -258,6 +356,8 @@ pub struct CardFilter {
     /// The Inbox is list 1.
     pub list_id: Option<i64>,
     pub label_id: Option<i64>,
+    /// Only cards of this person.
+    pub assignee_id: Option<i64>,
     pub done: Option<bool>,
     /// First due day, `YYYY-MM-DD`.
     pub due_from: Option<String>,
@@ -322,7 +422,7 @@ pub struct BoardPatch {
     pub archived: Option<bool>,
     /// Background made from the color. It also removes the background image.
     pub style: Option<Style>,
-    /// Background image that the owner uploaded.
+    /// Background image that you uploaded.
     pub image_id: Option<i64>,
     /// How much the image fades into the theme: 0 to 90 percent.
     pub dim: Option<i64>,
@@ -346,6 +446,9 @@ pub struct ListPatch {
     /// Automation: the list keeps its cards in this order. In a sorted list, the place of a moved card has no effect.
     /// The Inbox can also have it.
     pub sort_cards: Option<Sort>,
+    /// Automation: open cards with a date move between the lists of the board that have this rule. A new date puts a
+    /// card into the right list, and later the card only moves to a more urgent one. `none` removes the rule.
+    pub takes_due: Option<Takes>,
 }
 
 /// Fields to change. Fields that are left out stay as they are.
@@ -354,12 +457,17 @@ pub struct CardPatch {
     pub title: Option<String>,
     /// Markdown.
     pub description: Option<String>,
-    /// Local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`. An empty string removes the due date.
+    /// The deadline: local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`. An empty string removes it.
+    /// The start moves with it.
     pub due: Option<String>,
+    /// When the work starts, in the format of `due` and not after it. An empty string removes it.
+    pub start: Option<String>,
     pub done: Option<bool>,
     pub archived: Option<bool>,
     /// All labels of the card. An empty list removes them.
     pub label_ids: Option<Vec<i64>>,
+    /// IDs of all people who work on the card. They must see its board. An empty list removes them.
+    pub assignee_ids: Option<Vec<i64>>,
     /// ID of an image attachment of this card. 0 removes the cover.
     pub cover: Option<i64>,
 }
@@ -380,7 +488,11 @@ pub struct NewCard {
 pub struct NewCardFields {
     /// Markdown.
     pub description: Option<String>,
-    /// Local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`.
+    /// The deadline: local date `YYYY-MM-DD`, or local date and time `YYYY-MM-DDTHH:MM`.
     pub due: Option<String>,
+    /// When the work starts, in the format of `due` and not after it.
+    pub start: Option<String>,
     pub label_ids: Option<Vec<i64>>,
+    /// IDs of the people who work on the card. They must see its board.
+    pub assignee_ids: Option<Vec<i64>>,
 }

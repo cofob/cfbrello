@@ -1,6 +1,7 @@
 import { transition } from "./motion.svelte";
 
 export const boardOf = (path: string) => Number(/^\/b\/(\d+)$/.exec(path)?.[1]) || null;
+export const teamOf = (path: string) => Number(/^\/team\/(\d+)$/.exec(path)?.[1]) || null;
 export const cardOf = (query: string) => Number(new URLSearchParams(query).get("card")) || null;
 
 /** The address of the page. The open card is in the query, so each page can show it. */
@@ -16,7 +17,9 @@ let prepare: Prepare = async () => () => {};
 export const beforeVisit = (next: Prepare) => void (prepare = next);
 
 /** The order of the pages in the navigation. */
-const rank = (path: string) => ["/inbox", "/", "/b", "/archive", "/planner", "/settings"].findIndex((page) => path === page || (page === "/b" && boardOf(path)));
+const rank = (path: string) => ["/inbox", "/", "/b", "/team", "/archive", "/planner", "/notifications", "/settings"].findIndex(
+    (page) => path === page || (page === "/b" && boardOf(path)) || (page === "/team" && teamOf(path)),
+  );
 
 /** An element that the person can see now. */
 function visible(selector: string): Element | null {

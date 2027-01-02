@@ -10,7 +10,7 @@ use super::resources;
 use crate::{
     app::{App, RequestKey},
     error::{Error, Result, bad},
-    fetch, files,
+    fetch, files, notify,
     store::*,
 };
 
@@ -141,6 +141,9 @@ object!(DueRange {
     to: Option<String>,
     #[serde(default)]
     include_done: bool,
+    /// Without cards of teams that only other people work on.
+    #[serde(default)]
+    only_own: bool,
 });
 object!(NewBoard {
     name: String,
@@ -148,6 +151,8 @@ object!(NewBoard {
     /// Names of the first lists, from left to right.
     #[serde(default)]
     lists: Vec<String>,
+    /// Team that gets the board. Leave it out for a board that only you see.
+    team_id: Option<i64>,
 });
 object!(BoardChange {
     board_id: i64,
@@ -225,11 +230,24 @@ object!(LabelChange {
     label_id: Option<i64>,
     name: String,
     color: Color,
+    /// Team whose boards use the new label. Leave it out for a label of your own boards and the Inbox.
+    team_id: Option<i64>,
 });
+object!(NotificationsFilter {
+    /// Also those that the person read already.
+    #[serde(default)]
+    include_read: bool,
+    /// Only older ones than this ID, for the next page.
+    before_id: Option<i64>,
+});
+object!(CardWatch { card_id: i64, watch: bool });
 object!(NewComment {
     card_id: i64,
     /// Markdown.
     body: String,
+    /// You will add files to the comment next, so its text can be empty.
+    #[serde(default)]
+    with_files: bool,
 });
 object!(CommentChange {
     comment_id: i64,
@@ -237,7 +255,10 @@ object!(CommentChange {
     body: String,
 });
 object!(NewFile {
-    card_id: i64,
+    /// Give this or `comment_id`.
+    card_id: Option<i64>,
+    /// Puts the file into a comment that you wrote.
+    comment_id: Option<i64>,
     /// File name with its extension.
     name: String,
     /// Content as base64, up to 1 MB. Give this or `url`.
@@ -246,7 +267,10 @@ object!(NewFile {
     url: Option<String>,
 });
 object!(NewUpload {
-    card_id: i64,
+    /// Give this or `comment_id`.
+    card_id: Option<i64>,
+    /// Puts the file into a comment that you wrote.
+    comment_id: Option<i64>,
     /// File name with its extension.
     name: String,
 });
@@ -279,6 +303,15 @@ struct Changes {
 #[derive(Serialize, JsonSchema)]
 struct Hits {
     cards: Vec<SearchHit>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Teams {
+    /// You.
+    me: Person,
+    teams: Vec<Team>,
+    /// Everybody whom you meet in teams and on boards, also guests.
+    people: Vec<Person>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -325,31 +358,31 @@ macro_rules! tools {
 }
 
 tools! {
-    /// Lists all boards, and the Inbox with its cards.
+    /// Lists the boards of the person and of their teams with the own role, and the Inbox with its cards.
     read list_boards("List boards") = |call, _input: Nothing| -> Boards {
-        let store = call.app.store();
+        let store = call.app.store(&call.actor);
         Ok(Boards { boards: store.boards(false).await?, inbox: store.inbox().await? })
     }
 
     /// Gets a board with all its lists and cards.
     read get_board("Get board") = |call, input: BoardId| -> BoardWithLists {
-        call.app.store().board_with_lists(input.board_id).await
+        call.app.store(&call.actor).board_with_lists(input.board_id).await
     }
 
     /// Gets a card with its description, checklists, attachments, comments, and history.
     read get_card("Get card") = |call, input: CardId| -> CardDetails {
-        call.app.store().card(input.card_id).await
+        call.app.store(&call.actor).card(input.card_id).await
     }
 
     /// Finds cards by their words, board, list, label, due date, or state. All fields are optional.
     read search_cards("Search cards") = |call, filter: CardFilter| -> Hits {
         let query = filter.query.filter(|query| !query.trim().is_empty());
-        Ok(Hits { cards: call.app.store().find_cards(&CardFilter { query, ..filter }).await? })
+        Ok(Hits { cards: call.app.store(&call.actor).find_cards(&CardFilter { query, ..filter }).await? })
     }
 
     /// Lists what is in the archive. The update tools restore things with archived = false.
     read list_archive("List archive") = |call, _input: Nothing| -> Archive {
-        let store = call.app.store();
+        let store = call.app.store(&call.actor);
         Ok(Archive {
             boards: store.boards(true).await?,
             lists: store.archived_lists().await?,
@@ -357,30 +390,43 @@ tools! {
         })
     }
 
-    /// Lists what the owner and MCP clients changed on the boards and cards, the newest first.
+    /// Lists what people and MCP clients changed on the boards and cards, the newest first.
     read list_changes("List changes") = |call, input: ChangesFilter| -> Changes {
-        let changes = call.app.store().events(input.since.as_deref(), input.board_id, input.limit).await?;
+        let changes = call.app.store(&call.actor).events(input.since.as_deref(), input.board_id, input.limit).await?;
         Ok(Changes { changes })
     }
 
-    /// Reads what is new since the last call of this tool, the oldest first: what the owner, other MCP clients, Google, and
+    /// Reads what is new since the last call of this tool, the oldest first: what people, other MCP clients, Google, and
     /// automations changed, with new comments, but not your own changes. Each connection has its own position. The first
     /// call returns the last 7 days. With `since`, it starts from that time, and later calls continue from there. If
     /// `more` is true, call it again for the rest.
     read read_updates("Read updates", continues) = |call, input: UpdatesFilter| -> Updates {
         let Some(grant) = call.actor.grant else { return Err(Error::NotFound) };
-        call.app.store().read_updates(grant, input.since.as_deref(), input.limit).await
+        call.app.store(&call.actor).read_updates(grant, input.since.as_deref(), input.limit).await
     }
 
     /// Lists cards by due date, the earliest first.
     read list_due_cards("List due cards") = |call, input: DueRange| -> Cards {
-        let store = call.app.store();
-        Ok(Cards { cards: store.due_cards(input.from.as_deref(), input.to.as_deref(), input.include_done).await? })
+        let store = call.app.store(&call.actor);
+        Ok(Cards { cards: store.due_cards(input.from.as_deref(), input.to.as_deref(), input.include_done, input.only_own).await? })
     }
 
-    /// Lists the labels. All boards share them.
+    /// Lists the teams of the person with their members, and the IDs and handles of people. `@handle` in a description or
+    /// a comment tells a person about it.
+    read list_teams("List teams and people") = |call, _input: Nothing| -> Teams {
+        let store = call.app.store(&call.actor);
+        let User { id, name, handle, .. } = store.user().await?;
+        Ok(Teams { me: Person { id, name, handle }, teams: store.teams().await?, people: store.people().await? })
+    }
+
+    /// Lists the notifications of the person, the newest first: new tasks, mentions, and comments of other people.
+    read list_notifications("List notifications") = |call, input: NotificationsFilter| -> Notifications {
+        call.app.store(&call.actor).notifications(input.before_id, !input.include_read, 50).await
+    }
+
+    /// Lists the labels. Labels without a team are for the Inbox and the own boards, the others for boards of their team.
     read list_labels("List labels") = |call, _input: Nothing| -> Labels {
-        Ok(Labels { labels: call.app.store().labels().await? })
+        Ok(Labels { labels: call.app.store(&call.actor).labels().await? })
     }
 
     /// Gets the content of an attachment. Images and text come directly. All files also come as a link that works
@@ -392,15 +438,15 @@ tools! {
     /// Creates a board.
     write create_board("Create board") = |call, new: NewBoard| -> Board {
         let color = new.color.unwrap_or(Color::Blue);
-        let id = call.app.mutate(&call.actor, async |store| store.create_board(&new.name, color, &new.lists).await).await?;
-        call.app.store().board(id).await
+        let id = call.app.mutate(&call.actor, async |store| store.create_board(&new.name, color, &new.lists, new.team_id).await).await?;
+        call.app.store(&call.actor).board(id).await
     }
 
     /// Copies a board with its lists and their automations, for example to use it as a template.
     write copy_board("Copy board") = |call, copy: BoardCopy| -> Board {
         let run = async |store: Store| store.copy_board(copy.board_id, &copy.name, copy.with_cards).await;
         let id = call.app.mutate(&call.actor, run).await?;
-        call.app.store().board(id).await
+        call.app.store(&call.actor).board(id).await
     }
 
     /// Renames, stars, moves, archives, or restores a board, or changes its color and background.
@@ -415,14 +461,14 @@ tools! {
                 }
             })
             .await?;
-        call.app.store().board(id).await
+        call.app.store(&call.actor).board(id).await
     }
 
     /// Adds a list at the right end of a board.
     write create_list("Create list") = |call, new: NewList| -> List {
         let color = new.color.unwrap_or(Color::Gray);
         let id = call.app.mutate(&call.actor, async |store| store.create_list(new.board_id, &new.name, color).await).await?;
-        call.app.store().list(id).await
+        call.app.store(&call.actor).list(id).await
     }
 
     /// Renames, recolors, moves, archives, or restores a list, or sets its automations: what happens to cards that come
@@ -438,27 +484,27 @@ tools! {
                 }
             })
             .await?;
-        call.app.store().list(id).await
+        call.app.store(&call.actor).list(id).await
     }
 
     /// Creates a card.
     write create_card("Create card") = |call, new: NewCard| -> LocatedCard {
         let id = call.app.mutate(&call.actor, async |store| store.create_card(&new).await).await?;
-        call.app.store().located_card(id).await
+        call.app.store(&call.actor).located_card(id).await
     }
 
     /// Changes the title, description, due date, labels, cover, or state of a card. It also archives and restores it.
     write update_card("Update card", destructive, idempotent) = |call, change: CardChange| -> LocatedCard {
         let id = change.card_id;
         call.app.mutate(&call.actor, async |store| store.update_card(id, &change.patch).await).await?;
-        call.app.store().located_card(id).await
+        call.app.store(&call.actor).located_card(id).await
     }
 
     /// Moves a card in its list, to another list, or to another board.
     write move_card("Move card", idempotent) = |call, to: CardMove| -> LocatedCard {
         let id = to.card_id;
         call.app.mutate(&call.actor, async |store| store.move_card(id, to.list_id, to.before_card_id).await).await?;
-        call.app.store().located_card(id).await
+        call.app.store(&call.actor).located_card(id).await
     }
 
     /// Creates several cards. If one of them is wrong, none is created.
@@ -475,7 +521,7 @@ tools! {
                 Ok(ids)
             })
             .await?;
-        Ok(Cards { cards: call.app.store().located_cards(&ids).await? })
+        Ok(Cards { cards: call.app.store(&call.actor).located_cards(&ids).await? })
     }
 
     /// Changes several cards as update_card does. If one change is wrong, no card changes.
@@ -494,7 +540,7 @@ tools! {
                 Ok(())
             })
             .await?;
-        Ok(Cards { cards: call.app.store().located_cards(&ids).await? })
+        Ok(Cards { cards: call.app.store(&call.actor).located_cards(&ids).await? })
     }
 
     /// Moves several cards to one place. They stay in the given order.
@@ -504,14 +550,14 @@ tools! {
         let ids: Vec<i64> = to.card_ids.into_iter().filter(|&id| known.insert(id)).collect();
         let run = async |store: Store| store.move_cards(&ids, to.list_id, to.before_card_id).await;
         call.app.mutate(&call.actor, run).await?;
-        Ok(Cards { cards: call.app.store().located_cards(&ids).await? })
+        Ok(Cards { cards: call.app.store(&call.actor).located_cards(&ids).await? })
     }
 
     /// Copies a card with its description, due date, labels, and checklists, but not its comments and attachments.
     write copy_card("Copy card") = |call, copy: CardCopy| -> LocatedCard {
         let run = async |store: Store| store.copy_card(copy.card_id, copy.list_id, copy.title.as_deref()).await;
         let id = call.app.mutate(&call.actor, run).await?;
-        call.app.store().located_card(id).await
+        call.app.store(&call.actor).located_card(id).await
     }
 
     /// Adds a checklist to a card, or replaces the items of an existing one.
@@ -520,44 +566,53 @@ tools! {
         let id = call.app
             .mutate(&call.actor, async |store| store.save_checklist(card, new.checklist_id, &new.name, &new.items).await)
             .await?;
-        call.app.store().checklist(card, id).await
+        call.app.store(&call.actor).checklist(card, id).await
     }
 
     /// Checks or unchecks one item of a checklist, and returns its card.
     write check_item("Check item", idempotent) = |call, item: ItemChange| -> LocatedCard {
         let card = call.app.mutate(&call.actor, async |store| store.check_item(item.item_id, item.done).await).await?;
-        call.app.store().located_card(card).await
+        call.app.store(&call.actor).located_card(card).await
     }
 
     /// Creates a label, or changes the name and color of an existing one on all cards.
     write save_label("Save label") = |call, new: LabelChange| -> Label {
-        call.app.mutate(&call.actor, async |store| store.save_label(new.label_id, &new.name, new.color).await).await
+        call.app.mutate(&call.actor, async |store| store.save_label(new.label_id, &new.name, new.color, new.team_id).await).await
     }
 
-    /// Adds a comment to a card.
+    /// Starts or stops the notifications about new comments on a card.
+    write watch_card("Watch card", idempotent) = |call, input: CardWatch| -> CardDetails {
+        call.app.mutate(&call.actor, async |store| store.watch(input.card_id, input.watch).await).await?;
+        call.app.store(&call.actor).card(input.card_id).await
+    }
+
+    /// Marks notifications as read: some of them, all about one card, or all.
+    write mark_notifications_read("Mark notifications as read", idempotent) = |call, which: Which| -> Notifications {
+        notify::read(&call.app, &call.actor, &which).await?;
+        call.app.store(&call.actor).notifications(None, true, 50).await
+    }
+
+    /// Adds a comment to a card. To put files into it, call add_attachment or create_upload_url with its ID.
     write add_comment("Add comment") = |call, new: NewComment| -> Comment {
-        let id = call.app.mutate(&call.actor, async |store| store.add_comment(new.card_id, &new.body).await).await?;
-        call.app.store().comment(id).await
+        let id = call.app.mutate(&call.actor, async |store| store.add_comment(new.card_id, &new.body, new.with_files).await).await?;
+        call.app.store(&call.actor).comment(id).await
     }
 
     /// Changes a comment that this client wrote.
     write update_comment("Update comment", destructive, idempotent) = |call, change: CommentChange| -> Comment {
         let id = change.comment_id;
-        if call.app.store().comment(id).await?.actor != *call.actor.name {
-            return bad("You can change only your own comments");
-        }
         call.app.mutate(&call.actor, async |store| store.update_comment(id, &change.body).await).await?;
-        call.app.store().comment(id).await
+        call.app.store(&call.actor).comment(id).await
     }
 
-    /// Adds a small file, or a file from a public address, to a card. For a file on a computer, use create_upload_url.
+    /// Adds a small file, or a file from a public address, to a card or to your comment. For a file on a computer, use create_upload_url.
     write add_attachment("Add attachment", open_world) = |call, new: NewFile| -> Attachment {
         attach(&call, new).await
     }
 
-    /// Makes an address for the upload of one file of any size to a card, for example with curl.
+    /// Makes an address for the upload of one file of any size to a card or to your comment, for example with curl.
     write create_upload_url("Create upload URL") = |call, new: NewUpload| -> Upload {
-        let url = files::upload_link(&call.app, &call.actor, new.card_id, Some(new.name)).await?;
+        let url = files::upload_link(&call.app, &call.actor, place(new.card_id, new.comment_id)?, Some(new.name)).await?;
         Ok(Upload { command: format!("curl -fsS -T FILE '{url}'"), url })
     }
 }
@@ -578,7 +633,16 @@ fn about(part: String, error: Error) -> Error {
     }
 }
 
+fn place(card: Option<i64>, comment: Option<i64>) -> Result<FilePlace> {
+    match (card, comment) {
+        (Some(card), None) => Ok(FilePlace::Card(card)),
+        (None, Some(comment)) => Ok(FilePlace::Comment(comment)),
+        _ => bad("Give card_id or comment_id"),
+    }
+}
+
 async fn attach(Call { app, actor }: &Call, new: NewFile) -> Result<Attachment> {
+    let place = place(new.card_id, new.comment_id)?;
     match (new.data, new.url) {
         (Some(data), None) => {
             if data.len() as i64 > MAX_INLINE / 3 * 4 + 4 {
@@ -586,23 +650,27 @@ async fn attach(Call { app, actor }: &Call, new: NewFile) -> Result<Attachment> 
             }
             let Ok(bytes) = BASE64_STANDARD.decode(data.trim()) else { return bad("The data is not base64") };
             let content = stream::iter([Ok(bytes.into())]);
-            app.attach(actor, &RequestKey::default(), new.card_id, &new.name, None, content).await
+            app.attach(actor, &RequestKey::default(), place, &new.name, None, content).await
         }
         (None, Some(url)) => {
             let Ok(url) = url.parse() else { return bad("The URL is not valid") };
             let file = fetch::download(&app.http, &url, Duration::from_secs(120)).await?;
-            app.attach(actor, &RequestKey::default(), new.card_id, &new.name, file.mime.as_deref(), file.content).await
+            app.attach(actor, &RequestKey::default(), place, &new.name, file.mime.as_deref(), file.content).await
         }
         _ => bad("Give data or url"),
     }
 }
 
-async fn attachment(Call { app, .. }: &Call, id: i64) -> Result<Content> {
-    let attachment = app.store().attachment(id).await?;
+async fn attachment(Call { app, actor }: &Call, id: i64) -> Result<Content> {
+    let attachment = app.store(actor).attachment(id).await?;
     let Attachment { name, mime, size, .. } = &attachment;
-    let url = files::download_link(app, &"mcp".into(), id).await?;
-    let mut content =
-        vec![json!({ "type": "resource_link", "uri": url, "name": name, "mimeType": mime, "size": size })];
+    // A link needs a row in the database.
+    let mut content = if app.db.is_read_only() {
+        vec![text_block("The server is read-only, so there is no download link now.")]
+    } else {
+        let url = files::download_link(app, actor, id).await?;
+        vec![json!({ "type": "resource_link", "uri": url, "name": name, "mimeType": mime, "size": size })]
+    };
     if matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") && *size <= MAX_IMAGE {
         let bytes = files::read(app, &attachment).await?;
         content.push(json!({ "type": "image", "data": BASE64_STANDARD.encode(bytes), "mimeType": mime }));

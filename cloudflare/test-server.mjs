@@ -1,11 +1,11 @@
 // Runs the built Worker with empty local databases, for the tests in tests/it.
-// Usage: node test-server.mjs <port> <variables as JSON>
+// Usage: node test-server.mjs <variables as JSON>
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
-const [port, variables] = [Number(process.argv[2]), JSON.parse(process.argv[3])];
+const variables = JSON.parse(process.argv[2]);
 const here = import.meta.dirname;
 const { compatibility_date } = JSON.parse(readFileSync(join(here, "wrangler.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, ""));
 
@@ -13,7 +13,7 @@ const build = join(here, "build");
 const files = readdirSync(build, { recursive: true }).filter((path) => /\.(m?js|wasm)$/.test(path) && !path.startsWith("."));
 const options = convertV4MiniflareOptions({
   host: "127.0.0.1",
-  port,
+  port: 0,
   modules: ["index.js", ...files.filter((path) => path !== "index.js")].map((path) => ({
     type: path.endsWith(".wasm") ? "CompiledWasm" : "ESModule",
     path: join(build, path),
@@ -24,6 +24,8 @@ const options = convertV4MiniflareOptions({
   d1Databases: ["DB"],
   r2Buckets: ["FILES"],
   kvNamespaces: ["CACHE"],
+  // It writes the mails into files and sends nothing.
+  email: { send_email: [{ name: "EMAIL" }] },
   unsafeTriggerHandlers: true,
 });
 const server = new Miniflare(options);
@@ -33,7 +35,11 @@ for (const name of readdirSync(migrations).sort()) {
   const statements = split(readFileSync(join(migrations, name), "utf8"));
   await database.batch(statements.map((statement) => database.prepare(statement)));
 }
-console.log("ready");
+if (variables.READ_ONLY === "1") {
+  const statements = split(readFileSync(join(here, "../tests/it/frozen.sql"), "utf8"));
+  await database.batch(statements.map((statement) => database.prepare(statement)));
+}
+console.log(`ready ${(await server.ready).origin}`);
 
 // The tests ask for the number of files with a line.
 const bucket = await server.getR2Bucket("FILES");
