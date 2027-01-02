@@ -32,20 +32,26 @@ fn error(error: impl std::fmt::Display) -> anyhow::Error {
 
 /// Saves answers of other servers for a short time. Without it, everything still works.
 #[derive(Clone)]
-pub struct Cache(Env);
+pub struct Cache {
+    env: Env,
+    read_only: bool,
+}
 
 impl Cache {
-    pub fn new(env: Env) -> Self {
-        Self(env)
+    pub fn new(env: Env, read_only: bool) -> Self {
+        Self { env, read_only }
     }
 
     pub async fn get(&self, key: &str) -> Option<String> {
-        local(async { self.0.kv("CACHE").ok()?.get(&short(key)).text().await.ok()? }).await
+        local(async { self.env.kv("CACHE").ok()?.get(&short(key)).text().await.ok()? }).await
     }
 
     pub async fn put(&self, key: &str, value: &str, lifetime: Duration) {
+        if self.read_only {
+            return;
+        }
         let result = local(async {
-            let entry = self.0.kv("CACHE").map_err(error)?.put(&short(key), value).map_err(error)?;
+            let entry = self.env.kv("CACHE").map_err(error)?.put(&short(key), value).map_err(error)?;
             entry.expiration_ttl(lifetime.as_secs()).execute().await.map_err(error)
         });
         if let Err(error) = result.await {

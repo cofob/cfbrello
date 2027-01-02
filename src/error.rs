@@ -2,7 +2,7 @@ use axum::{
     Json,
     response::{IntoResponse, Response},
 };
-use http::StatusCode;
+use http::{StatusCode, header};
 
 use crate::platform::log_error;
 
@@ -15,6 +15,8 @@ pub enum Error {
     TooLarge,
     /// Another change was faster. `App::mutate` tries again.
     Conflict,
+    /// The data are frozen, for example for a move to another server.
+    ReadOnly,
     Internal(anyhow::Error),
 }
 
@@ -33,6 +35,7 @@ impl std::fmt::Display for Error {
             Self::NotFound => f.write_str("Not found"),
             Self::TooLarge => f.write_str("The file is too large"),
             Self::Conflict => f.write_str("Another change came first. Try again."),
+            Self::ReadOnly => f.write_str("The server is read-only for maintenance. Try again later."),
             Self::Internal(_) => f.write_str("Internal error"),
         }
     }
@@ -53,11 +56,16 @@ impl IntoResponse for Error {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Conflict => StatusCode::CONFLICT,
+            Self::ReadOnly => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(error) => {
                 log_error(format_args!("{error:#}"));
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
-        (status, Json(serde_json::json!({ "error": self.to_string() }))).into_response()
+        let body = Json(serde_json::json!({ "error": self.to_string() }));
+        match self {
+            Self::ReadOnly => (status, [(header::RETRY_AFTER, "600")], body).into_response(),
+            _ => (status, body).into_response(),
+        }
     }
 }

@@ -78,7 +78,7 @@ async fn access(app: &App, hash: &str) -> Result<Option<Access>> {
         FROM oauth_token t JOIN oauth_grant g ON g.id = t.grant_id JOIN oauth_client c ON c.id = g.client_id
         JOIN user u ON u.id = g.user_id AND u.disabled_at IS NULL WHERE t.hash = ? AND NOT t.refresh AND t.expires_at > unixepoch() AND g.scope <> ?";
     let Some(found) = app.db.optional::<Found>(sql!(query, hash, APP)).await? else { return Ok(None) };
-    if found.stale {
+    if found.stale && !app.db.is_read_only() {
         app.db.run(sql!("UPDATE oauth_grant SET last_used_at = unixepoch() WHERE id = ?", found.id)).await?;
     }
     let name = format!("mcp:{}", found.name).into();
@@ -106,7 +106,7 @@ pub async fn app_grant(app: &App, headers: &HeaderMap) -> Result<Option<AppGrant
         FROM oauth_token t JOIN oauth_grant g ON g.id = t.grant_id
         JOIN user u ON u.id = g.user_id AND u.disabled_at IS NULL WHERE t.hash = ? AND t.expires_at > unixepoch() AND g.scope = ?";
     let Some(found) = app.db.optional::<Found>(sql!(query, hash, APP)).await? else { return Ok(None) };
-    if found.stale {
+    if found.stale && !app.db.is_read_only() {
         app.db
             .batch(vec![
                 sql!("UPDATE oauth_grant SET last_used_at = unixepoch() WHERE id = ?", found.id),

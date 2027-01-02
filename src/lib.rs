@@ -24,9 +24,10 @@ mod store;
 
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
-    http::{HeaderValue, header},
-    middleware,
+    extract::{DefaultBodyLimit, Request},
+    http::{HeaderValue, Method, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -63,7 +64,7 @@ pub fn routes(app: App) -> Router {
                 .route_layer(middleware::from_fn_with_state(app.clone(), auth::require_browser)),
         )
         .route("/t/{token}", get(files::ticket_download).put(files::ticket_upload).layer(DefaultBodyLimit::disable()));
-    Router::new()
+    let router = Router::new()
         .nest("/api", api)
         .merge(auth::router())
         .merge(oauth::router())
@@ -73,8 +74,28 @@ pub fn routes(app: App) -> Router {
         .merge(public::router())
         .merge(google)
         .merge(mcp::router(&app))
-        .route("/healthz", get(|| async { "ok" }))
-        .with_state(app)
+        .route("/healthz", get(|| async { "ok" }));
+    let router = if app.db.is_read_only() { router.layer(middleware::from_fn(refuse_changes)) } else { router };
+    router.with_state(app)
+}
+
+/// While the data are frozen, only requests that read get through. MCP sends all its requests with POST, and the
+/// MCP handler checks which tool the request calls.
+async fn refuse_changes(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let changes = match *request.method() {
+        Method::OPTIONS => false,
+        Method::GET | Method::HEAD => matches!(
+            path,
+            "/auth/login" | "/auth/callback" | "/auth/google" | "/auth/google/callback" | "/oauth/authorize"
+        ),
+        Method::POST if path == "/mcp" => false,
+        _ => true,
+    };
+    if changes {
+        return error::Error::ReadOnly.into_response();
+    }
+    next.run(request).await
 }
 
 /// Adds the headers for the security of the browser, unless a route has its own.

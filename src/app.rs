@@ -11,7 +11,8 @@ use crate::{
     config::Config,
     db::{Db, sql},
     error::{Error, Result, bad},
-    platform::{Blobs, Cache, Http, Mailer, Signal},
+    notify,
+    platform::{Blobs, Cache, Http, Mailer, Signal, log_error},
     secret,
     store::{Actor, Attachment, FilePlace, Image, NewBlob, Store},
 };
@@ -190,6 +191,24 @@ impl App {
         self.db.run(sql!("INSERT INTO dead_blob (key, delete_after) VALUES (?, unixepoch() + ?)", key, DAY)).await?;
         let size = self.blobs.put(&key, content, self.config.max_upload()).await? as i64;
         Ok(NewBlob { key, mime, size })
+    }
+
+    pub async fn maintain(&self) {
+        if self.db.is_read_only() {
+            return;
+        }
+        if let Err(error) = self.archive_expired().await {
+            log_error(format_args!("archiving of old cards failed: {error:?}"));
+        }
+        if let Err(error) = self.sort_by_date().await {
+            log_error(format_args!("sorting of cards by date failed: {error:?}"));
+        }
+        if let Err(error) = notify::run(self).await {
+            log_error(format_args!("sending of notifications failed: {error:?}"));
+        }
+        if let Err(error) = self.clean_up().await {
+            log_error(format_args!("clean-up failed: {error:?}"));
+        }
     }
 
     /// Archives cards that are in their list for longer than the list wants.

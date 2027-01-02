@@ -5,7 +5,7 @@ use cfbrello::{
     app::{App, State},
     config::{Config, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, Google, Push},
     db::Db,
-    google, notify,
+    google,
     platform::{Blobs, Cache, Database, Http, Mailer, Signal},
     push, routes, with_headers,
 };
@@ -26,7 +26,8 @@ async fn fetch(request: HttpRequest, env: Env, context: Context) -> Result<http:
     // Cloudflare sends only requests for our own hosts, so the address of the request is the public address.
     let origin = Url::parse(&request.uri().to_string())?.origin().ascii_serialization();
     let app = open(env, &origin)?;
-    let changes = !matches!(*request.method(), http::Method::GET | http::Method::HEAD);
+    let changes = !matches!(*request.method(), http::Method::GET | http::Method::HEAD | http::Method::OPTIONS)
+        && !app.db.is_read_only();
     let response = with_headers(routes(app.clone())).call(request).await?;
     if changes {
         // The answer does not wait for Google.
@@ -51,25 +52,14 @@ async fn sync_google(app: App) {
 /// Archives old cards, sorts cards by date, sends mails, deletes old rows and files, and looks for changes in Google.
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _context: ScheduleContext) {
-    let result = match open(env, "https://localhost") {
-        Ok(app) => {
-            if let Err(error) = app.archive_expired().await {
-                console_error!("archiving of old cards failed: {error:?}");
-            }
-            if let Err(error) = app.sort_by_date().await {
-                console_error!("sorting of cards by date failed: {error:?}");
-            }
-            if let Err(error) = notify::run(&app).await {
-                console_error!("sending of notifications failed: {error:?}");
-            }
+    match open(env, "https://localhost") {
+        Ok(app) if !app.db.is_read_only() => {
+            app.maintain().await;
             sync_google(app.clone()).await;
-            wake_phones(app.clone()).await;
-            app.clean_up().await.map_err(|error| format!("{error:?}"))
+            wake_phones(app).await;
         }
-        Err(error) => Err(error.to_string()),
-    };
-    if let Err(error) = result {
-        console_error!("clean-up failed: {error}");
+        Ok(_) => {}
+        Err(error) => console_error!("clean-up failed: {error}"),
     }
 }
 
@@ -94,13 +84,14 @@ fn open(env: Env, origin: &str) -> Result<App> {
                 None
             }),
     };
+    let read_only = var("READ_ONLY").as_deref() == Some("1");
     Ok(App::new(State {
         config: config.check().map_err(|error| error.to_string())?,
-        db: Db::new(Database::new(env.clone())),
+        db: Db::new(Database::new(env.clone())).read_only(read_only),
         blobs: Blobs::new(env.clone()),
         http: Http,
         mailer: var("CFBRELLO_MAIL_FROM").and_then(|from| Mailer::new(env.clone(), from)),
-        cache: Cache::new(env),
+        cache: Cache::new(env, read_only),
         signal: Signal,
     }))
 }

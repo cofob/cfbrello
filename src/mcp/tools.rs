@@ -664,9 +664,13 @@ async fn attach(Call { app, actor }: &Call, new: NewFile) -> Result<Attachment> 
 async fn attachment(Call { app, actor }: &Call, id: i64) -> Result<Content> {
     let attachment = app.store(actor).attachment(id).await?;
     let Attachment { name, mime, size, .. } = &attachment;
-    let url = files::download_link(app, actor, id).await?;
-    let mut content =
-        vec![json!({ "type": "resource_link", "uri": url, "name": name, "mimeType": mime, "size": size })];
+    // A link needs a row in the database.
+    let mut content = if app.db.is_read_only() {
+        vec![text_block("The server is read-only, so there is no download link now.")]
+    } else {
+        let url = files::download_link(app, actor, id).await?;
+        vec![json!({ "type": "resource_link", "uri": url, "name": name, "mimeType": mime, "size": size })]
+    };
     if matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") && *size <= MAX_IMAGE {
         let bytes = files::read(app, &attachment).await?;
         content.push(json!({ "type": "image", "data": BASE64_STANDARD.encode(bytes), "mimeType": mime }));

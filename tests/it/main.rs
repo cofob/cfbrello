@@ -12,6 +12,7 @@ mod notices;
 mod oauth;
 mod people;
 mod push;
+mod read_only;
 mod smtp;
 
 use backend::Backend;
@@ -49,6 +50,10 @@ impl Service {
     }
 
     async fn prepare(owner: &str) -> (Self, mock_google::Google) {
+        Self::prepare_mode(owner, false).await
+    }
+
+    async fn prepare_mode(owner: &str, read_only: bool) -> (Self, mock_google::Google) {
         let google = mock_google::Google::new();
         let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let google_api = format!("http://{}", api.local_addr().unwrap());
@@ -60,7 +65,7 @@ impl Service {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let smtp = format!("smtp://{}", server.local_addr().unwrap());
         tokio::spawn(mails.clone().serve(server));
-        let (url, backend) = Backend::start(&issuer, &google_api, owner, &smtp).await;
+        let (url, backend) = Backend::start(&issuer, &google_api, owner, &smtp, read_only).await;
         cfbrello::server::set_up_tls();
         let http = reqwest::Client::builder().redirect(Policy::none()).build().unwrap();
         (Self { url, backend, http, cookie: String::new(), mails }, google)

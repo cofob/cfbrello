@@ -19,6 +19,8 @@ In Keycloak, create the client `cfbrello`: client authentication on, standard fl
 
 ### Binary
 
+[Self-hosting and D1 migration](docs/self-hosting.md) covers systemd, data import and the cutover.
+
 Put it behind an HTTPS proxy that keeps the `Host` header.
 
 ```sh

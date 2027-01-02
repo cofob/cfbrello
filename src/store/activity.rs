@@ -90,7 +90,8 @@ impl Store {
             Some(event) if more => (event.revision, event.id),
             _ => (seen.last + 1, 0),
         };
-        if (seen.seen_revision, seen.seen_id) != (Some(next.0), Some(next.1)) {
+        // A frozen server cannot move the position, so the next call returns the same changes.
+        if (seen.seen_revision, seen.seen_id) != (Some(next.0), Some(next.1)) && !self.db.is_read_only() {
             let save = "UPDATE oauth_grant SET seen_revision = ?, seen_id = ? WHERE id = ?";
             self.db.run(sql!(save, next.0, next.1, grant)).await?;
         }
