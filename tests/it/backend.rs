@@ -57,13 +57,12 @@ pub enum Backend {
 impl Backend {
     /// Starts a backend with empty data and returns its address.
     pub async fn start(issuer: &str, google: &str, owner: &str, smtp: &str, read_only: bool) -> (String, Self) {
+        if std::env::var("CFBRELLO_TEST_WORKER").is_ok() {
+            return Self::worker(issuer, google, owner, read_only).await;
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}");
-        if std::env::var("CFBRELLO_TEST_WORKER").is_ok() {
-            drop(listener);
-            return (url.clone(), Self::worker(url, port, issuer, google, owner, read_only).await);
-        }
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().to_str().unwrap();
         let options = ["cfbrello", "--public-url", &url, "--oidc-issuer", issuer, "--owner-sub", owner];
@@ -92,7 +91,7 @@ impl Backend {
         (url, Self::Server { app, dir })
     }
 
-    async fn worker(url: String, port: u16, issuer: &str, google: &str, owner: &str, read_only: bool) -> Self {
+    async fn worker(issuer: &str, google: &str, owner: &str, read_only: bool) -> (String, Self) {
         let (account, app) = firebase(google);
         let variables = json!({
             "CFBRELLO_FCM_SERVICE_ACCOUNT": account,
@@ -108,16 +107,23 @@ impl Backend {
             "READ_ONLY": if read_only { "1" } else { "0" },
         });
         let mut process = Command::new("node")
-            .args(["cloudflare/test-server.mjs", &port.to_string(), &variables.to_string()])
+            .args(["cloudflare/test-server.mjs", &variables.to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
-        let ready = async { while lines.next_line().await.unwrap().expect("the Worker starts") != "ready" {} };
-        tokio::time::timeout(Duration::from_secs(60), ready).await.expect("the Worker starts");
+        let ready = async {
+            loop {
+                let line = lines.next_line().await.unwrap().expect("the Worker starts");
+                if let Some(url) = line.strip_prefix("ready ") {
+                    return url.to_owned();
+                }
+            }
+        };
+        let url = tokio::time::timeout(Duration::from_secs(60), ready).await.expect("the Worker starts");
         let pipes = Mutex::new((process.stdin.take().unwrap(), lines));
-        Self::Worker { url, pipes }
+        (url.clone(), Self::Worker { url, pipes })
     }
 
     /// The number of stored files.
